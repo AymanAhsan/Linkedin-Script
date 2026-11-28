@@ -7,6 +7,8 @@ PROSPECT_STATUSES = (
     "connected",
     "messaged",
     "replied",
+    # Added by hand through the job workflow; no automated flow ever selects it.
+    "manual",
 )
 
 # Create a table to store the state
@@ -21,14 +23,44 @@ CREATE TABLE IF NOT EXISTS prospects (
     status       TEXT NOT NULL DEFAULT 'queued',
     connection_sent_at TEXT,
     connected_at TEXT,
-    messaged_at  TEXT
+    messaged_at  TEXT,
+    outreach_owner TEXT
 );
 """
+
+# Prospects the job workflow drafts outreach for. The user sends those by hand,
+# so every automated selector below has to skip them.
+_NOT_MANUAL = "COALESCE(outreach_owner, '') != 'jobs'"
+
+
+def _ensure_owner_column(conn, path):
+    """Additive migration for databases created before the job workflow."""
+    def missing():
+        return "outreach_owner" not in {
+            row[1] for row in conn.execute("PRAGMA table_info(prospects)")
+        }
+
+    if not missing():
+        return
+    if path != ":memory:" and conn.execute("SELECT 1 FROM prospects LIMIT 1").fetchone():
+        backup = sqlite3.connect(f"{path}.pre-jobs.bak")
+        try:
+            if not backup.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                conn.backup(backup)
+        finally:
+            backup.close()
+    try:
+        conn.execute("ALTER TABLE prospects ADD COLUMN outreach_owner TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        if missing():  # anything but another process winning the race
+            raise
 
 def get_conn(path="state.db"):
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _ensure_owner_column(conn, str(path))
     return conn
 
 def add_prospect(conn, name, profile_url, company=None, title=None):
@@ -86,7 +118,7 @@ def select_prospects_to_connect(conn, daily_limit, now=None):
         return []
     return conn.execute(
         "SELECT id, profile_url FROM prospects "
-        "WHERE status = 'queued' "
+        f"WHERE status = 'queued' AND {_NOT_MANUAL} "
         "ORDER BY id LIMIT ?",
         (remaining,),
     ).fetchall()
@@ -232,7 +264,7 @@ def add_first_degree_prospects(conn, people):
     urls = [p["profile_url"] for p in people]
     placeholders = ", ".join("?" for _ in urls)
     rows = conn.execute(
-        f"SELECT id, profile_url, messaged_at FROM prospects "
+        f"SELECT id, profile_url, messaged_at, outreach_owner FROM prospects "
         f"WHERE profile_url IN ({placeholders})",
         urls,
     ).fetchall()
@@ -260,7 +292,10 @@ def select_first_degree_targets(conn, daily_limit, by_url, now=None):
     remaining = daily_limit - sent_today
     if remaining <= 0:
         return []
-    due = [row for row in by_url.values() if row["messaged_at"] is None]
+    due = [
+        row for row in by_url.values()
+        if row["messaged_at"] is None and row["outreach_owner"] != "jobs"
+    ]
     return due[:remaining]
 
 
@@ -286,7 +321,8 @@ def select_prospects_to_message(conn, daily_limit, wait_days, now=None):
         return []
     return conn.execute(
         "SELECT id, name, profile_url, title FROM prospects "
-        "WHERE status = 'connected' AND messaged_at IS NULL AND connected_at <= ? "
+        f"WHERE status = 'connected' AND messaged_at IS NULL AND {_NOT_MANUAL} "
+        "AND connected_at <= ? "
         "ORDER BY connected_at ASC LIMIT ?",
         (cutoff.isoformat(), remaining),
     ).fetchall()

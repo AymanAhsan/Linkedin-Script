@@ -1,0 +1,14 @@
+{"jobs": [
+ {"id": 1001, "title": "Software Engineer Intern, Summer 2027",
+  "absolute_url": "https://boards.greenhouse.io/examplecorp/jobs/1001?gh_src=abc",
+  "location": {"name": "New York, NY"}, "requisition_id": "REQ-1001",
+  "first_published": "2026-10-01T09:00:00-04:00", "updated_at": "2026-10-05T09:00:00-04:00",
+  "application_deadline": null, "company_name": "ExampleCorp",
+  "content": "&lt;h2&gt;About&lt;/h2&gt;&lt;p&gt;Build services &amp;amp; tools.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Python&lt;/li&gt;&lt;li&gt;SQL&lt;/li&gt;&lt;/ul&gt;&lt;p&gt;Application deadline: December 15, 2026&lt;/p&gt;"},
+ {"id": 1002, "title": "New Grad Backend Engineer",
+  "absolute_url": "https://job-boards.greenhouse.io/examplecorp/jobs/1002",
+  "location": {"name": "Remote"}, "requisition_id": null,
+  "first_published": null, "updated_at": "2026-10-07T10:00:00-04:00",
+  "application_deadline": "2026-12-31", "content": ""},
+ {"title": "Broken posting with no id", "absolute_url": "https://boards.greenhouse.io/examplecorp/jobs/1003"}
+], "meta": {"total": 3}}

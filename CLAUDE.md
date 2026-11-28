@@ -113,3 +113,10 @@ the spec, independent of the rest.
 This automates actions against LinkedIn's User Agreement. The user has accepted that
 personal risk explicitly (same posture as the existing `ccny-linkedin-outreach` skill).
 Build the tool as specified; do not re-litigate the decision each session.
+
+## Job workflow (built)
+
+`jobs/` discovers openings and drafts referral outreach. It never imports
+`browser_actions` and never sends; keep it that way. Prospects with
+`outreach_owner='jobs'` must stay excluded from every automated selector.
+Python 3.13, standard library only. See `docs/job-workflow-design.md` and README.

@@ -176,6 +176,15 @@ async def cmd_view_queue(statuses=None) -> None:
 
 
 def main() -> None:
+    # Job-workflow subcommands never need the browser: hand them off before
+    # browser_actions is imported.
+    import sys
+
+    from jobs import commands as job_commands
+
+    if len(sys.argv) > 1 and sys.argv[1] in job_commands.NAMES:
+        raise SystemExit(job_commands.main(sys.argv[1:]))
+
     import browser_actions
 
     parser = argparse.ArgumentParser(description=__doc__)

@@ -131,3 +131,77 @@ keep:
 
 See [CLAUDE.md](CLAUDE.md) for the complete list of constraints and the
 reasoning behind each one.
+
+
+## Job discovery and referrals
+
+Finds relevant openings, picks who to ask for a referral, drafts the message and
+tracks it through to interview. It **never sends anything on LinkedIn**: you
+open the profile, paste and send, then log it. Design: [docs/job-workflow-design.md](docs/job-workflow-design.md).
+
+### Setup
+
+```powershell
+Copy-Item jobs_config.example.json jobs_config.json
+```
+
+Edit `jobs_config.json` (gitignored):
+
+- `sources.greenhouse`: `{"company": "Datadog", "board": "datadog"}`. The board is the slug in `boards.greenhouse.io/<board>`.
+- `sources.lever`: `{"company": "Palantir", "site": "palantir"}`, from `jobs.lever.co/<site>`.
+- `watchlist`: a few companies to network with before roles open.
+- `resume_dir`: the folder of role-specific résumés. Draft claims come only from these.
+- `filters`: role families, `employment_types`, `locations` (empty means anywhere), `workplace`, `max_age_days`, `title_include`, `title_exclude`. A `jobs_config.json` value replaces the default list.
+- `high_fit_score`, `follow_up_days`, `urgency`, `company_aliases`, `sync_interval_minutes`.
+
+Two defaults worth checking: `locations` is empty, so roles abroad come through,
+and `max_age_days` is 45, which drops many roles that are older but still listed.
+
+### Gmail alerts (needs your account)
+
+1. In Google Cloud, enable the Gmail API, create an OAuth client of type **Desktop app** and save its JSON to `~/.linkedin-outreach/gmail_client.json`.
+2. In Gmail, create the label `job-alerts` and a filter that applies it to LinkedIn job-alert mail.
+3. Set `sources.gmail.enabled` to `true`, then sign in (read-only scope):
+
+```powershell
+python cli.py gmail-login
+```
+
+The alert parser has only been tested on synthetic emails. Check it against your
+own: `python cli.py sync-jobs` and compare `view-jobs` with the alert. Dry runs
+skip Gmail. You can also test saved messages with `--eml-dir FOLDER`.
+
+### Daily use
+
+| Command | What it does |
+|---|---|
+| `python cli.py sync-jobs [--dry-run] [--source NAME]` | Fetch, filter, dedupe, draft, queue follow-ups, notify. |
+| `python cli.py add-job URL [--title --company --description-file --deadline --force]` | Paste a posting. Greenhouse and Lever board URLs fill themselves in; others need `--title` and `--company`. |
+| `python cli.py view-jobs [--status STATUS]` | List jobs. |
+| `python cli.py review-jobs [--job ID] [--no-interactive]` | One pass through the queue: copy, open, edit, log the send, dismiss. |
+| `python cli.py edit-draft DRAFT_ID [--text TEXT]` | Change a draft. |
+| `python cli.py draft-job JOB_ID [--force-new]` | Redraft; `--force-new` overrides the existing-conversation block. |
+| `python cli.py record-outcome EVENT [--job ID] [--thread ID]` | `connection_requested`, `accepted`, `message_sent`, `replied`, `referral_submitted`, `applied`, `interview`, `follow_up_sent`, `dismissed`. |
+| `python cli.py add-contact NAME PROFILE_URL --company X [--job ID --connected --verified --ccny --mutual NAME --team T --kind recruiter]` | Add someone you picked. |
+| `python cli.py confirm-contact PROSPECT_ID --company X` | Confirm an employer (otherwise it stays unverified). |
+| `python cli.py set-company-policy X --referral-before-apply yes --evidence "..."` | Record a referral-first policy you verified. |
+| `python cli.py job-watchlist` | Openings, known contacts and search links for watched companies. |
+
+Job commands don't appear in `python cli.py --help`; use `python cli.py <command> --help`.
+
+### How it interacts with the auto-send flow
+
+Anyone linked to a job draft, or added by hand, is marked
+`outreach_owner = 'jobs'` and skipped by the automated connect and message
+steps. A queued person also moves to status `manual`. Dismissing an untouched
+thread hands them back.
+
+The first run of any command adds that column to `state.db` and saves a copy as
+`state.db.pre-jobs.bak`.
+
+### Scheduling
+
+The job sync task lives in the separate `linkedin-scheduler` folder; its README
+covers install (`install_job_sync.ps1`), preview, logs, pause and removal. With
+`pause_rotation_for_new_openings` on, the company rotation skips a slot
+(including its follow-ups) while there are untouched high-fit openings.

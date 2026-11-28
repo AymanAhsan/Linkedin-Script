@@ -1,0 +1,16 @@
+From: "LinkedIn" <jobs-listings@linkedin.com>
+To: me@example.invalid
+Subject: New jobs
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<table><tr><td><a href="https://www.linkedin.com/comm/jobs/view/4099999991/?trackingId=q"><img src="x.png"></a></td>
+<td><a href="https://www.linkedin.com/comm/jobs/view/4099999991/?trackingId=q">Platform Engineer, New Grad</a>
+<p>Initech</p><p>Austin, TX</p>
+<a href="https://www.linkedin.com/comm/jobs/view/4099999991/?trackingId=q">View job</a></td></tr>
+<tr><td><a href="https://www.linkedin.com/comm/jobs/view/4099999992/?x=1">Security Engineer Intern</a>
+<p>Hooli</p><p>Remote</p></td></tr></table>
+<p><a href="https://www.linkedin.com/comm/jobs/search?keywords=x">See all jobs</a></p>
+<p><a href="https://evil.example/jobs/view/4000000000">Not LinkedIn</a></p>
+</body></html>
