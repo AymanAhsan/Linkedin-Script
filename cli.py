@@ -83,6 +83,31 @@ async def cmd_collect_prospects() -> None:
             await browser.close()
 
 
+async def cmd_message_connections(limit: int | None = None, dry_run: bool = False) -> None:
+    """Sweep 1st-degree connections matching config["connection_search_keywords"]
+    and send the template message to whoever hasn't been messaged yet.
+
+    Independent of daily-sequence's connect queue -- targets people already
+    connected on LinkedIn, including ones connected before this tool existed.
+    """
+    import browser_actions
+
+    config = load_config()
+    keywords = config.get("connection_search_keywords", "Engineer")
+    message_template = config["message_template"]
+
+    async with async_playwright() as playwright:
+        browser, context = await browser_actions.launch(playwright)
+        try:
+            page = await context.new_page()
+            await browser_actions.assert_logged_in(page)
+            await browser_actions.message_first_degree_matches(
+                page, keywords, message_template, limit=limit, dry_run=dry_run
+            )
+        finally:
+            await browser.close()
+
+
 async def cmd_daily_sequence() -> None:
     """Run the complete daily outreach workflow using the configured limits."""
     stages = (
@@ -160,6 +185,18 @@ def main() -> None:
     sub.add_parser("continue", help="runs the current sequence")
     sub.add_parser("check-replies", help="mark pending invites as connected once accepted")
     sub.add_parser("send-messages", help="send the one follow-up message to due connections")
+    message_connections = sub.add_parser(
+        "message-connections",
+        help="message existing 1st-degree connections matching a keyword who haven't been messaged yet",
+    )
+    message_connections.add_argument(
+        "--limit", type=int, default=None, help="visit at most this many profiles this run"
+    )
+    message_connections.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="open each real thread and check for prior messages, but never type or send",
+    )
     sub.add_parser(
         "daily-sequence",
         help="run search, connect, check-replies, and send-messages in order",
@@ -176,6 +213,8 @@ def main() -> None:
     try:
         if args.command == "view_queue":
             asyncio.run(cmd_view_queue(args.status))
+        elif args.command == "message-connections":
+            asyncio.run(cmd_message_connections(limit=args.limit, dry_run=args.dry_run))
         else:
             handler = {
                 "login": cmd_login,
@@ -183,6 +222,7 @@ def main() -> None:
                 "continue": find_queued_prospects,
                 "check-replies": check_replies,
                 "send-messages": send_due_messages,
+                "message-connections": cmd_message_connections,
                 "daily-sequence": cmd_daily_sequence,
             }[args.command]
             asyncio.run(handler())

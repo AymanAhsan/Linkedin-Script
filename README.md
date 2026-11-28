@@ -36,9 +36,9 @@ the full design rationale and constraints.
 
    ```json
    {
-     "target_companies": ["Acme Corp"],
+     "target_companies": ["Meta"],
      "titles": ["Software Engineer", "SWE Intern"],
-     "daily_connection_limit": 8,
+     "daily_connection_limit": 15,
      "daily_message_limit": 1,
      "wait_days_before_message": 2,
      "find_users": 5,

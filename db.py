@@ -205,6 +205,65 @@ async def check_replies(db_path="state.db"):
 
     print(f"{matched} of {len(pending)} pending invites confirmed connected.")
 
+def add_first_degree_prospects(conn, people):
+    """Insert already-1st-degree matches from a keyword sweep of existing
+    connections (see browser_actions.message_first_degree_matches).
+
+    These people are already connected -- often from before this tool
+    existed -- so they're inserted straight into status='connected',
+    skipping queued/connection_sent entirely; connected_at is set to "now"
+    since the real connect date isn't known. Duplicates (by profile_url) are
+    left untouched by INSERT OR IGNORE, so a person's real messaged_at from
+    a previous sweep survives.
+
+    Returns {profile_url: row} for every person in `people`, including ones
+    already on file, so the caller can check messaged_at and get an id
+    without a second query.
+    """
+    now = datetime.now().isoformat()
+    conn.executemany(
+        "INSERT OR IGNORE INTO prospects "
+        "(name, profile_url, company, title, status, connected_at) "
+        "VALUES (?, ?, ?, ?, 'connected', ?)",
+        [(p["name"], p["profile_url"], None, p.get("headline"), now) for p in people],
+    )
+    conn.commit()
+
+    urls = [p["profile_url"] for p in people]
+    placeholders = ", ".join("?" for _ in urls)
+    rows = conn.execute(
+        f"SELECT id, profile_url, messaged_at FROM prospects "
+        f"WHERE profile_url IN ({placeholders})",
+        urls,
+    ).fetchall()
+    return {row["profile_url"]: row for row in rows}
+
+
+def select_first_degree_targets(conn, daily_limit, by_url, now=None):
+    """From an add_first_degree_prospects() result, the people still due a
+    first message, capped at whatever is left of daily_limit after messages
+    already sent today.
+
+    Shares the same daily_message_limit budget as select_prospects_to_message
+    so total outbound message volume stays bounded regardless of which flow
+    (connect-queue vs. this direct sweep) found the person -- matches
+    CLAUDE.md's "spread actions... vary run times" pacing intent.
+    """
+    now = now or datetime.now()
+    start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    sent_today = conn.execute(
+        "SELECT COUNT(*) FROM prospects WHERE messaged_at >= ?",
+        (start_of_today.isoformat(),),
+    ).fetchone()[0]
+
+    remaining = daily_limit - sent_today
+    if remaining <= 0:
+        return []
+    due = [row for row in by_url.values() if row["messaged_at"] is None]
+    return due[:remaining]
+
+
 def select_prospects_to_message(conn, daily_limit, wait_days, now=None):
     """Return connected prospects who are due their one follow-up message.
 
