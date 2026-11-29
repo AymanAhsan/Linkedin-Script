@@ -109,6 +109,11 @@ run_sync(settings, db_path=None, sources=None, dry_run=False, send=None, now=Non
 }
 ```
 
+`"*"` (or a list containing it) in any `filters` field switches that filter off;
+`employment_types: "*"` also drops the early-career-signal requirement below. The
+other hard rejects are not configurable and still apply. `load_settings` raises on
+`"*"` anywhere else.
+
 ## Rules
 
 **Filters.** Hard reject: seniority titles (senior, staff, principal, lead,

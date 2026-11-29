@@ -81,6 +81,40 @@ DEFAULTS = {
 }
 
 
+WILDCARD = "*"
+
+# The only settings that accept "*". Everything else is a name, a number or a
+# source the tool cannot guess, so "*" there is refused.
+WILDCARD_FIELDS = frozenset(
+    f"filters.{name}" for name in (
+        "role_families", "employment_types", "locations", "workplace",
+        "title_include", "title_exclude", "max_age_days",
+    )
+)
+
+
+def is_wildcard(value) -> bool:
+    """True for "*" or a list containing it: that filter is switched off."""
+    return value == WILDCARD or (isinstance(value, list) and WILDCARD in value)
+
+
+def _reject_stray_wildcards(value, path: str = "") -> None:
+    """Raise ValueError for a "*" anywhere outside WILDCARD_FIELDS."""
+    if path in WILDCARD_FIELDS:
+        return
+    if value == WILDCARD:
+        allowed = ", ".join(sorted(WILDCARD_FIELDS))
+        raise ValueError(f'"*" is not allowed in {path}; only these accept it: {allowed}')
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == WILDCARD:
+                _reject_stray_wildcards(key, path or "the top level")
+            _reject_stray_wildcards(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for item in value:
+            _reject_stray_wildcards(item, path)
+
+
 def _merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for key, value in over.items():
@@ -93,7 +127,8 @@ def _merge(base: dict, over: dict) -> dict:
 
 def load_settings(path=None) -> dict:
     """Defaults merged with jobs_config.json. A missing file means defaults;
-    a malformed one raises, because silently ignoring it hides a typo."""
+    a malformed one raises, because silently ignoring it hides a typo.
+    So does "*" in a setting that cannot be left open."""
     target = Path(path) if path else DEFAULT_PATH
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -101,4 +136,5 @@ def load_settings(path=None) -> dict:
         raw = {}
     if not isinstance(raw, dict):
         raise ValueError("jobs_config.json must contain a JSON object")
+    _reject_stray_wildcards(raw)
     return _merge(DEFAULTS, raw)

@@ -8,6 +8,7 @@ import re
 from datetime import datetime
 
 from .models import FilterResult, JobPosting
+from .settings import is_wildcard
 
 _MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
@@ -182,6 +183,11 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
         rejected = True
         reasons.append(f"Rejected: {message}")
 
+    def listed(name: str) -> list:
+        """Entries of an optional list filter; "*" means none, i.e. unfiltered."""
+        value = rules.get(name, [])
+        return [] if is_wildcard(value) else value
+
     # Title: seniority and engineering relevance.
     seniority = _SENIORITY.search(title) or _ROMAN.search(title)
     if seniority:
@@ -191,15 +197,19 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
 
     family = _family(title, description)
     reasons.append(f"Role family: {family}")
-    if family not in rules.get("role_families", []):
+    families = rules.get("role_families", [])
+    if not is_wildcard(families) and family not in families:
         reject(f"role family '{family}' is disabled")
 
     level = _level(job)
     allowed = rules.get("employment_types", ["internship", "new_grad"])
+    any_level = is_wildcard(allowed)
     if level:
         reasons.append(f"Level: {level}")
-        if level not in allowed:
+        if not any_level and level not in allowed:
             reject(f"level '{level}' is not wanted")
+    elif any_level:
+        reasons.append("Level: not stated (any level accepted)")
 
     # Requirements stated in the description.
     years = _years_required(description)
@@ -226,28 +236,29 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
 
     # Configured filters.
     lowered = title.lower()
-    include = [t.lower() for t in rules.get("title_include", [])]
+    include = [t.lower() for t in listed("title_include")]
     if include and not any(t in lowered for t in include):
         reject("title matches none of title_include")
-    excluded = [t for t in rules.get("title_exclude", []) if t.lower() in lowered]
+    excluded = [t for t in listed("title_exclude") if t.lower() in lowered]
     if excluded:
         reject(f"title matches excluded term '{excluded[0]}'")
-    locations = [loc.lower() for loc in rules.get("locations", [])]
+    locations = [loc.lower() for loc in listed("locations")]
     if locations and job.location and not any(loc in job.location.lower() for loc in locations):
         reject("location outside the configured locations")
-    workplace = rules.get("workplace", [])
+    workplace = listed("workplace")
     if workplace and job.workplace_type and job.workplace_type not in workplace:
         reject(f"workplace '{job.workplace_type}' is not wanted")
     age = _age_days(job.posted_at, now)
-    if age is not None and age > rules.get("max_age_days", 45):
+    max_age = rules.get("max_age_days", 45)
+    if age is not None and not is_wildcard(max_age) and age > max_age:
         reject(f"posted {age} days ago")
 
     # Uncertainty: never a reject.
     if not description.strip():
         unclear.append("no description to check requirements against")
-        if level is None:
+        if level is None and not any_level:
             unclear.append("level not determinable without a description")
-    elif level is None:
+    elif level is None and not any_level:
         reject("no internship or early-career signal in the posting")
     if not statement and not rejected:
         unclear.append("no graduation statement")

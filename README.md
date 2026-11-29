@@ -154,6 +154,18 @@ Edit `jobs_config.json` (gitignored):
 - `filters`: role families, `employment_types`, `locations` (empty means anywhere), `workplace`, `max_age_days`, `title_include`, `title_exclude`. A `jobs_config.json` value replaces the default list.
 - `high_fit_score`, `follow_up_days`, `urgency`, `company_aliases`, `sync_interval_minutes`.
 
+Put `"*"` (or `["*"]`) in any `filters` field to leave that category unfiltered:
+
+```json
+"filters": {"locations": "*", "employment_types": "*", "max_age_days": "*"}
+```
+
+- `employment_types: "*"` also admits postings with no intern or new-grad wording. With no graduation statement either, these score below the default `high_fit_score` of 70, so they reach the review queue without a notification or priority.
+- `title_exclude: "*"` excludes nothing, including the default `high school`.
+- Non-engineering titles, senior titles, 2+ years of required experience, a required advanced degree, and a graduation window or internship year that rules you out are still rejected.
+- `"*"` in any setting outside `filters` is an error. Sources must name each company's board.
+- A previously rejected job is re-checked the next time a sync sees it.
+
 Two defaults worth checking: `locations` is empty, so roles abroad come through,
 and `max_age_days` is 45, which drops many roles that are older but still listed.
 
