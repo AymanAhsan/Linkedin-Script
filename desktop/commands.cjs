@@ -12,6 +12,7 @@ const commands = {
   login: [],
   search: [],
   continue: [],
+  'connect-for-job': [argument('jobId', 'id'), option('limit', '--limit', 'id'), option('send', '--send', 'boolean')],
   'check-replies': [],
   'send-messages': [],
   'message-connections': [option('limit', '--limit', 'id'), option('dryRun', '--dry-run', 'boolean')],

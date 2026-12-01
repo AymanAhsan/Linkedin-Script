@@ -19,6 +19,16 @@ test('command parameters become only the configured arguments', () => {
   assert.throws(() => commandArguments('draft-job', { jobId: -1 }), /Invalid value/);
 });
 
+test('referral search previews unless sending is requested', () => {
+  assert.deepEqual(commandArguments('connect-for-job', { jobId: 4, limit: '3', send: false }),
+    ['connect-for-job', '4', '--limit=3']);
+  assert.deepEqual(commandArguments('connect-for-job', { jobId: 4, limit: '1', send: true }),
+    ['connect-for-job', '4', '--limit=1', '--send']);
+  assert.throws(() => commandArguments('connect-for-job', { limit: 1 }), /jobId is required/);
+  assert.throws(() => commandArguments('connect-for-job', { jobId: 4, limit: 0 }), /Invalid value/);
+  assert.throws(() => commandArguments('connect-for-job', { jobId: 4, send: 'false' }), /Invalid value/);
+});
+
 test('external actions accept safe web URLs and validate LinkedIn profile addresses', () => {
   assert.equal(verifiedUrl('https://www.linkedin.com/in/example/', true), 'https://www.linkedin.com/in/example/');
   assert.throws(() => verifiedUrl('file:///C:/test.txt'), /HTTP or HTTPS/);

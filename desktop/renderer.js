@@ -22,6 +22,7 @@ const commandLabels = {
   'record-outcome': 'Record outcome', 'add-contact': 'Add contact', 'confirm-contact': 'Confirm employer',
   'set-company-policy': 'Save company policy', 'job-watchlist': 'Refresh watchlist',
   'gmail-login': 'Gmail sign-in', 'draft-job': 'Prepare outreach',
+  'connect-for-job': 'Find referral contacts',
 };
 const prospectStatuses = ['queued', 'connection_sent', 'connected', 'messaged', 'replied', 'manual'];
 const jobStatuses = ['new', 'review', 'rejected', 'applied', 'interview', 'dismissed'];
@@ -43,7 +44,7 @@ const emptyData = { prospects: [], jobs: [], events: [], contactFacts: [], watch
 const state = {
   route: 'overview', metric: 'recent', settings: {}, data: emptyData, activity: [],
   peopleFilter: new Set(), peopleSearch: '', jobStatus: '', jobSearch: '', jobId: null,
-  activityId: null, loading: true, error: null, request: 0, activityKey: '',
+  activityId: null, loading: true, error: null, request: 0, activityKey: '', inviteLimits: {},
 };
 const b = (tag, className, ...children) => {
   const element = document.createElement(tag);
@@ -57,6 +58,8 @@ const heading = (title, subtitle, action) => b('div', 'page-head',
   b('div', '', b('h1', '', title), subtitle ? b('p', 'lede', subtitle) : null), action);
 const latest = () => state.activity.find(record => record.status === 'running');
 const busy = () => Boolean(latest());
+const recordTitle = record => record.command !== 'connect-for-job' ? commandLabels[record.command]
+  : `${record.send ? 'Send referral invitations' : 'Preview referral contacts'} · job #${record.jobId}`;
 const prettyError = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': Error: /, '');
 const button = (label, callback, { kind = 'button', lock = false } = {}) => {
   const element = b('button', kind, label);
@@ -154,8 +157,8 @@ const pendingRefresh = new Set();
 function afterRun(record) {
   if (!pendingRefresh.delete(record.id)) return;
   if (state.route !== 'activity') showNotice(record.status === 'completed'
-    ? `${commandLabels[record.command]} completed.`
-    : `${commandLabels[record.command]} ${record.status}. See Activity for details.`, record.status === 'failed');
+    ? `${recordTitle(record)} completed.`
+    : `${recordTitle(record)} ${record.status}. See Activity for details.`, record.status === 'failed');
   refresh({ preserveActivity: true });
 }
 
@@ -437,6 +440,50 @@ function draftCard(draft, jobId) {
       b('div', 'actions', button('Copy draft', () => act(async () => { await api.copy(draft.body); showNotice('Draft copied.'); })),
         link('Open profile', draft.url)), save, mark));
 }
+function referralSearch(job) {
+  const title = 'Find referral contacts';
+  if (!state.data.hasOutreachConfig) {
+    return panel(title, null, empty('config.json is missing',
+      'Add config.json to the checkout before searching LinkedIn.', button('Open Settings', launchSettings)));
+  }
+  const limit = b('input', '');
+  limit.type = 'number';
+  limit.min = '1';
+  limit.step = '1';
+  limit.required = true;
+  limit.value = state.inviteLimits[job.id] ?? '1';
+  const start = send => {
+    if (limit.reportValidity()) run('connect-for-job', { jobId: job.id, limit: limit.value, send });
+  };
+  const preview = b('button', 'button', 'Preview contacts');
+  preview.type = 'submit';
+  preview.dataset.busy = '';
+  preview.disabled = busy();
+  const send = button('', () => start(true), { kind: 'button primary', lock: true });
+  const labelSend = () => {
+    const count = limit.validity.valid ? Number(limit.value) : null;
+    send.textContent = count === 1 ? 'Send 1 invitation'
+      : count ? `Send up to ${count} invitations` : 'Send invitations';
+  };
+  limit.oninput = () => {
+    state.inviteLimits[job.id] = limit.value;
+    labelSend();
+  };
+  labelSend();
+  const form = b('form', '',
+    help(`Preview opens Chrome and lists 2nd and 3rd-degree engineers at ${job.company}. It sends nothing.`),
+    b('label', 'field', 'Maximum people', limit),
+    b('div', 'actions', preview),
+    b('details', '', b('summary', '', 'Send invitations'), b('div', 'panel-body stack',
+      help('Runs a new search, so the people can differ from your preview. Invitations go without a note, '
+        + 'count toward your daily connection limit and are logged to this job.'),
+      b('div', 'actions', send))));
+  form.onsubmit = event => {
+    event.preventDefault();
+    start(false);
+  };
+  return panel(title, null, b('div', 'panel-body', form));
+}
 function jobDetail(card) {
   const close = button('Close review', () => { state.jobId = null; state.request += 1; render(); main.focus(); });
   if (!card) {
@@ -468,12 +515,25 @@ function jobDetail(card) {
     outcomeForm(job.id, person.thread, events.filter(event => !['applied', 'interview'].includes(event)), 'Record contact outcome')))
     : [help('Add a contact you know at this company or search LinkedIn.'),
       ...card.links.map(([label, url]) => link(label, url))];
+  // The acceptance check only reads invitations the CLI sent; hand-logged ones stay manual.
+  const waiting = people.filter(person => person.waiting);
+  const checkable = waiting.some(person => state.data.prospects.some(
+    prospect => prospect.id === person.prospect_id && prospect.status === 'connection_sent'));
+  const allWaiting = !drafts.length && people.length > 0 && waiting.length === people.length;
+  const waitingHelp = checkable
+    ? 'Check accepted invitations to prepare the referral request once someone accepts.'
+    : 'After someone accepts, record Invitation accepted on that contact to prepare the referral request.';
+  const checkAction = () => checkable ? b('div', 'actions', basicAction('check-replies')) : null;
   return b('div', 'job-detail', b('div', 'stack', detail,
     ...drafts.map(draft => draftCard(draft, job.id)),
-    !drafts.length ? panel('Open drafts', null, empty('No open drafts',
-      'Prepare outreach after adding a contact or recording an invitation acceptance.')) : null),
+    !drafts.length ? panel('Open drafts', null, allWaiting
+      ? empty('Waiting for acceptance', waitingHelp, checkAction())
+      : empty('No open drafts',
+        'Prepare outreach after adding a contact or recording an invitation acceptance.')) : null),
   b('div', 'stack', panel('Contacts', null, b('div', 'panel-body stack', ...contacts,
-    ...card.existing.map(person => b('div', '', link(person.name, person.url), help(`Existing conversation · ${text(person.state)}`))))),
+    ...card.existing.map(person => b('div', '', link(person.name, person.url), help(`Existing conversation · ${text(person.state)}`))),
+    waiting.length && !allWaiting ? b('div', 'stack', help(waitingHelp), checkAction()) : null)),
+  ['rejected', 'dismissed'].includes(job.status) ? null : referralSearch(job),
   addContactForm({ company: job.company, job: job.id }),
   commandForm('draft-job', [['forceNew', 'Prepare a new first touch', 'checkbox']],
     { title: 'Prepare outreach', fixed: { jobId: job.id }, stay: true }),
@@ -503,7 +563,7 @@ function renderWatchlist() {
 }
 function activityList() {
   return state.activity.length ? table(['Command', 'Status', 'Started'], state.activity.map(record => [
-    button(commandLabels[record.command], () => {
+    button(recordTitle(record), () => {
       state.activityId = record.id;
       updateActivity(true);
     }, { kind: 'text-button' }), status(record.status), time(record.at),
@@ -555,10 +615,13 @@ function updateActivity(force = false) {
       () => act(() => api.stop()), { kind: 'button danger' }) : null;
   if (stop) stop.disabled = stopping;
   const prompt = promptControls(record);
-  detail.replaceChildren(panel(commandLabels[record.command],
-    record.status === 'failed' ? `Exit code ${record.code ?? 'unavailable'}` : null,
+  const previewed = record.command === 'connect-for-job' && !record.send && record.status === 'completed';
+  detail.replaceChildren(panel(recordTitle(record),
+    record.status === 'failed' ? `Exit code ${record.code ?? 'unavailable'}`
+      : previewed ? 'Nothing was sent. To invite people, open the job and choose Send invitations.' : null,
     b('div', '', prompt ? b('div', 'panel-body', prompt) : null, log),
     b('div', 'actions', status(record.status), stop,
+      record.jobId ? button(`Open job #${record.jobId}`, () => openJob(record.jobId)) : null,
       button('Copy output', () => act(async () => { await api.copy(record.output); showNotice('Output copied.'); })))));
   if (focusedLabel) [...detail.querySelectorAll('button')].find(control => control.textContent === focusedLabel)?.focus();
 }
@@ -577,6 +640,7 @@ async function pick(kind) {
     state.settings = settings;
     if (changed) {
       state.jobId = null;
+      state.inviteLimits = {};
       state.data = emptyData;
       state.loading = true;
       render();

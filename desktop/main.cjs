@@ -119,6 +119,8 @@ function runCommand(name, parameters) {
   const record = {
     id: ++runSequence, command: name, status: 'running', at: new Date().toISOString(),
     output: '', prompt: null, answered: false, stopRequested: false,
+    jobId: name === 'connect-for-job' ? Number(parameters.jobId) : null,
+    send: args.includes('--send'),
   };
   active = { child, record };
   activity = [record, ...activity].slice(0, 18);

@@ -29,6 +29,13 @@ stores only the selected paths in its own settings file.
 - **Jobs** filters openings, shows review cards, copies and edits drafts, and
   records manually sent outreach and subsequent outcomes. Use **Watchlist** for
   qualifying openings and known contacts at configured companies.
+- **Find referral contacts**, on a job's review card, searches LinkedIn for
+  unconnected engineers at that company. **Preview contacts** lists candidates in
+  Activity and sends nothing. **Send invitations** runs a new search, sends
+  requests without a note up to your limit and the daily connection cap, and logs
+  them to the job. Use **Check accepted invitations** on the same card to prepare
+  the referral request after someone accepts. The action is unavailable for
+  rejected and dismissed jobs.
 - **Activity** streams command output. For LinkedIn sign-in, finish in Chrome
   and confirm in Activity. After Search LinkedIn queues its results, choose
   **Queue only** or **Send queued invitations**. Once finished inspecting the
