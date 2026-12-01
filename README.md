@@ -169,19 +169,44 @@ Put `"*"` (or `["*"]`) in any `filters` field to leave that category unfiltered:
 Two defaults worth checking: `locations` is empty, so roles abroad come through,
 and `max_age_days` is 45, which drops many roles that are older but still listed.
 
-### Gmail alerts (needs your account)
+### Gmail job alerts
 
-1. In Google Cloud, enable the Gmail API, create an OAuth client of type **Desktop app** and save its JSON to `~/.linkedin-outreach/gmail_client.json`.
-2. In Gmail, create the label `job-alerts` and a filter that applies it to LinkedIn job-alert mail.
-3. Set `sources.gmail.enabled` to `true`, then sign in (read-only scope):
+Gmail syncing is optional and disabled by default. If you want to import LinkedIn
+job alerts from Gmail, the current release requires you to supply your own Google
+OAuth client.
 
-```powershell
-python cli.py gmail-login
-```
+1. Enable the Gmail API in your Google Cloud project. For a personal Gmail
+   account, configure the OAuth consent screen with an **External** audience in
+   **Testing** and add the Gmail address that receives your alerts as a test user.
+   Under **Data Access**, add `https://www.googleapis.com/auth/gmail.readonly`.
+   [Google's OAuth consent guide](https://developers.google.com/workspace/guides/configure-oauth-consent)
+2. Create a **Desktop app** OAuth client and save its downloaded JSON as
+   `~/.linkedin-outreach/gmail_client.json`. To use a different path, set
+   `sources.gmail.credentials_file` in `jobs_config.json`.
+   [Google's Gmail API quickstart](https://developers.google.com/workspace/gmail/api/quickstart/python)
+3. In Gmail, create the label `job-alerts` and a filter that applies it to LinkedIn
+   job-alert mail. Set `sources.gmail.enabled` to `true` in `jobs_config.json`.
+   If you use a different label, set `sources.gmail.label` to match.
+4. Run `python cli.py gmail-login` and approve read-only access in your browser.
+   The CLI saves your account's token locally at
+   `~/.linkedin-outreach/gmail_token.json` by default.
+
+If `gmail-login` reports that the credentials file is missing or unreadable,
+check that the downloaded OAuth client JSON is at the configured path. The CLI
+needs that file before it can open the browser. With an **External** app in
+**Testing**, authorization expires after seven days. Run `gmail-login` again to
+renew it. [Google's app audience documentation](https://support.google.com/cloud/answer/15549945)
 
 The alert parser has only been tested on synthetic emails. Check it against your
 own: `python cli.py sync-jobs` and compare `view-jobs` with the alert. Dry runs
 skip Gmail. You can also test saved messages with `--eml-dir FOLDER`.
+
+For a future public release, maintainers could provide an official Desktop OAuth
+client so users could skip Google Cloud setup. Each user would still sign in and
+authorize access to their own mailbox, with their token stored locally. Google
+classifies `gmail.readonly` as a restricted scope, so a public production release
+would generally require OAuth verification. Forks can continue to supply their
+own clients. [Google's restricted scope verification guide](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
 
 ### Daily use
 
