@@ -1,0 +1,17 @@
+{
+  "name": "outreach-desk",
+  "productName": "Outreach Desk",
+  "version": "1.0.0",
+  "description": "Desktop workspace for the LinkedIn outreach and job referral CLI",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "package": "electron-packager . \"Outreach Desk\" --platform=win32 --arch=x64 --out=dist --overwrite --asar --ignore=^/test --ignore=^/dist --ignore=__pycache__"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.5.0"
+  }
+}
