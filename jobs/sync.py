@@ -99,13 +99,16 @@ def _unlock(fd: int) -> None:
         pass
 
 
-@contextlib.contextmanager
 def sync_lock(db_path):
+    return file_lock(lock_path(db_path))
+
+
+@contextlib.contextmanager
+def file_lock(path):
     """Yield True when this process holds the lock, False when another does.
 
     The OS drops the lock if the process dies, so a crash never wedges it.
     """
-    path = lock_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT)
     try:

@@ -5,6 +5,7 @@ blocked for every test: no subprocess, no browser, no real database or config.
 """
 
 import io
+import asyncio
 import json
 import os
 import shutil
@@ -15,6 +16,8 @@ import threading
 import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -74,6 +77,73 @@ def settings(tmp_path):
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "jobs.db"
+
+
+def test_connect_for_job_previews_sends_and_prepares_referral(db, settings, monkeypatch):
+    import browser_actions
+    import cli
+    from jobs.outreach import record_confirmed_job_invites
+
+    conn = store.connect(db)
+    job_id, _ = store.upsert_job(
+        conn, JobPosting("manual", "Acme", "Backend Intern", "https://example.test/job/1")
+    )
+    sent = []
+
+    @asynccontextmanager
+    async def playwright():
+        yield object()
+
+    async def noop(*args):
+        pass
+
+    async def launch(_):
+        return SimpleNamespace(close=noop), SimpleNamespace(new_page=noop)
+
+    def person(name, headline, degree="2nd", state="connect"):
+        return dict(name=name, headline=headline, degree=degree, connect_state=state,
+                    profile_url=f"https://www.linkedin.com/in/{name}/")
+
+    async def search(page, url):
+        return [
+            person("alice", "Backend Engineer at Acme", degree="1st"),
+            person("bob", "Software Engineer at Acme", state="pending"),
+            person("casey", "Software Engineer at Acme Labs North"),
+            person("devon", "Former Engineer at Acme"),
+            person("erin", "Backend Engineer at Acme"),
+            person("frank", "Backend Engineer at Acme"),
+        ]
+
+    async def invite(page, url, *, confirm):
+        assert confirm
+        sent.append(url)
+        return "sent"
+
+    monkeypatch.setattr(cli, "async_playwright", playwright)
+    monkeypatch.setattr(browser_actions, "launch", launch)
+    monkeypatch.setattr(browser_actions, "assert_logged_in", noop)
+    monkeypatch.setattr(browser_actions, "search_people", search)
+    monkeypatch.setattr(browser_actions, "send_connection_request", invite)
+    try:
+        asyncio.run(cli._connect_for_job(conn, job_id, 2, False, 1, settings))
+        assert not sent
+        assert conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0] == 0
+
+        asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 1, settings))
+        assert sent == ["https://www.linkedin.com/in/erin/"]
+        row = conn.execute("SELECT id, status, outreach_owner FROM prospects").fetchone()
+        assert (row["status"], row["outreach_owner"]) == ("connection_sent", "jobs")
+        assert conn.execute("SELECT event FROM job_events").fetchone()[0] == "connection_requested"
+        assert not review.job_card(conn, store.get_job(conn, job_id), settings, NOW)["drafts"]
+
+        record_confirmed_job_invites(db, row["id"])
+        card = review.job_card(conn, store.get_job(conn, job_id), settings, NOW)
+        assert [draft["kind"] for draft in card["drafts"]] == ["referral_request"]
+
+        asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 1, settings))
+        assert len(sent) == 1
+    finally:
+        conn.close()
 
 
 class Fake:

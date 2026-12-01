@@ -69,6 +69,20 @@ def _kind(headline: str) -> str | None:
     return None
 
 
+def matches_referral_search(person: dict, job, settings: dict) -> bool:
+    """Require a non-first-degree engineering result with current-employer evidence."""
+    if not person.get("name") or person.get("degree") not in ("2nd", "3rd", "3rd+"):
+        return False
+    headline = person.get("headline", "")
+    aliases = settings.get("company_aliases")
+    return any(
+        _kind(segment) == "engineer"
+        and any(company_key(name, aliases) == job["company_key"]
+                for name in headline_employers(segment))
+        for segment in _SEGMENT_SPLIT.split(headline)
+    )
+
+
 def _upsert_fact(conn, prospect_id, ck, company, source, kind, ccny):
     row = conn.execute(
         "SELECT id, source FROM contact_facts WHERE prospect_id = ? AND company_key = ?",
@@ -260,7 +274,8 @@ def rank_contacts(conn, job_row, settings) -> dict:
     return result
 
 
-def search_links(company: str, role_family: str | None, settings) -> list[tuple[str, str]]:
+def search_links(company: str, role_family: str | None, settings,
+                 *, employees_only: bool = False) -> list[tuple[str, str]]:
     """LinkedIn people-search URLs for finding someone to ask. The user opens them."""
     def url(keywords: str) -> str:
         return "https://www.linkedin.com/search/results/people/?" + urlencode({"keywords": keywords})
@@ -270,6 +285,8 @@ def search_links(company: str, role_family: str | None, settings) -> list[tuple[
     links = [(f"{title.title()}s at {company}", url(f'"{company}" {title}'))]
     if title != "software engineer":
         links.append((f"Software engineers at {company}", url(f'"{company}" software engineer')))
+    if employees_only:
+        return links
     links.append((f"{ccny} alumni at {company}", url(f'"{company}" {ccny}')))
     links.append((f"Recruiters at {company}", url(f'"{company}" university recruiter')))
     return links

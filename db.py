@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 
 PROSPECT_STATUSES = (
     "queued",
@@ -99,12 +100,8 @@ def list_prospects(conn, statuses=None):
     return conn.execute(query, parameters).fetchall()
 
 
-def select_prospects_to_connect(conn, daily_limit, now=None):
-    """Return the queued prospects that may be connected with right now.
-
-    Only 'queued' rows qualify, oldest first, capped at whatever is left of
-    daily_limit after the requests already sent since midnight today.
-    """
+def remaining_connection_budget(conn, daily_limit, now=None):
+    """Count the connection requests still available today."""
     now = now or datetime.now()
     start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -113,7 +110,12 @@ def select_prospects_to_connect(conn, daily_limit, now=None):
         (start_of_today.isoformat(),),
     ).fetchone()[0]
 
-    remaining = daily_limit - sent_today
+    return max(0, daily_limit - sent_today)
+
+
+def select_prospects_to_connect(conn, daily_limit, now=None):
+    """Return queued prospects, oldest first, up to today's remaining cap."""
+    remaining = remaining_connection_budget(conn, daily_limit, now)
     if remaining <= 0:
         return []
     return conn.execute(
@@ -124,8 +126,23 @@ def select_prospects_to_connect(conn, daily_limit, now=None):
     ).fetchall()
 
 
+def connection_lock(db_path="state.db"):
+    """Serialize invite runs that share a daily connection budget."""
+    from jobs.sync import file_lock
+
+    return file_lock(Path(f"{db_path}.invites.lock"))
+
+
 async def find_queued_prospects():
-    """Selects users from the database."""
+    """Send invites for the general prospect queue."""
+    with connection_lock() as held:
+        if not held:
+            print("Another connection-request run is active.")
+            return
+        await _send_queued_connections()
+
+
+async def _send_queued_connections():
     # Imported here: cli and browser_actions import this module at load time.
     from playwright.async_api import async_playwright
     import browser_actions
@@ -135,7 +152,10 @@ async def find_queued_prospects():
     conn = get_conn(path="state.db")
     daily_limit = config.get("daily_connection_limit", 10)
 
-    rows = select_prospects_to_connect(conn, daily_limit)
+    try:
+        rows = select_prospects_to_connect(conn, daily_limit)
+    finally:
+        conn.close()
     if not rows:
         print(f"Nothing to send: daily limit of {daily_limit} reached or queue empty.")
         return
@@ -183,7 +203,7 @@ def select_pending_connections(conn):
     the connections page down to.
     """
     return conn.execute(
-        "SELECT id, name, profile_url, connection_sent_at FROM prospects "
+        "SELECT id, name, profile_url, connection_sent_at, outreach_owner FROM prospects "
         "WHERE status = 'connection_sent' "
         "ORDER BY connection_sent_at ASC"
     ).fetchall()
@@ -202,7 +222,10 @@ async def check_replies(db_path="state.db"):
     import browser_actions
 
     conn = get_conn(path=db_path)
-    pending = select_pending_connections(conn)
+    try:
+        pending = select_pending_connections(conn)
+    finally:
+        conn.close()
     if not pending:
         print("Nothing pending: no prospects with status='connection_sent'.")
         return
@@ -231,6 +254,10 @@ async def check_replies(db_path="state.db"):
     matched = 0
     for vanity, row in by_vanity.items():
         if vanity in connections:
+            if row["outreach_owner"] == "jobs":
+                from jobs.outreach import record_confirmed_job_invites
+
+                record_confirmed_job_invites(db_path, row["id"])
             mark_connected(row["id"], db_path=db_path)
             matched += 1
             print(f"Connected: {row['name']} ({vanity})")

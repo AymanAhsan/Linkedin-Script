@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from . import contacts, drafts, resume
 from .models import EVENTS
-from .store import get_job, now_iso, transaction
+from .store import connect, get_job, now_iso, transaction
 
 FIRST_TOUCH = ("connection_note", "referral_request", "recruiter_message")
 _THREAD_EVENTS = {
@@ -110,6 +110,92 @@ def _link(conn, job_id, thread_id, role, reason) -> None:
         "INSERT OR IGNORE INTO job_contacts (job_id, outreach_id, role, reason) VALUES (?,?,?,?)",
         (job_id, thread_id, role, reason),
     )
+
+
+REFERRAL_SEARCH_REASON = "LinkedIn referral search"
+
+
+def referral_invite_candidate(conn, job, person: dict) -> bool:
+    """Exclude known relationships, allowing pending results only for retry recovery."""
+    row = conn.execute(
+        "SELECT p.status, p.connection_sent_at, p.connected_at, p.messaged_at, "
+        "o.closed_at, jc.reason FROM prospects p "
+        "LEFT JOIN outreach o ON o.prospect_id = p.id AND o.company_key = ? "
+        "LEFT JOIN job_contacts jc ON jc.outreach_id = o.id AND jc.job_id = ? "
+        "WHERE rtrim(p.profile_url, '/') = rtrim(?, '/') COLLATE NOCASE",
+        (job["company_key"], job["id"], person["profile_url"]),
+    ).fetchone()
+    pending = person.get("connect_state") == "pending"
+    if row is None:
+        return not pending
+    if row["status"] not in ("queued", "manual") or any(
+        row[key] for key in ("connection_sent_at", "connected_at", "messaged_at", "closed_at")
+    ):
+        return False
+    return not pending or row["reason"] == REFERRAL_SEARCH_REASON
+
+
+def stage_referral_invite(conn, job, person: dict, settings: dict) -> int | None:
+    """Persist the contact and draft before sending so a retry can recover a pending invite."""
+    stamp = now_iso()
+    with transaction(conn):
+        current = get_job(conn, job["id"])
+        if current is None or current["status"] in ("rejected", "dismissed"):
+            raise RuntimeError("This job is no longer eligible for referral outreach.")
+        if not referral_invite_candidate(conn, job, person):
+            return None
+        profile_url = person["profile_url"]
+        row = conn.execute(
+            "SELECT id FROM prospects WHERE rtrim(profile_url, '/') = rtrim(?, '/') COLLATE NOCASE",
+            (profile_url,),
+        ).fetchone()
+        if row is None:
+            prospect_id = conn.execute(
+                "INSERT INTO prospects (name, profile_url, title) VALUES (?,?,?)",
+                (person["name"], profile_url, person["headline"]),
+            ).lastrowid
+        else:
+            prospect_id = row["id"]
+        contacts.refresh_facts(conn, settings)
+        thread_id = ensure_outreach(conn, prospect_id, job["company_key"], stamp)
+        conn.execute(
+            "INSERT INTO job_contacts (job_id, outreach_id, role, reason) VALUES (?,?,'primary',?) "
+            "ON CONFLICT(job_id, outreach_id) DO UPDATE SET reason = excluded.reason",
+            (job["id"], thread_id, REFERRAL_SEARCH_REASON),
+        )
+        if not _open_first_touch(conn, thread_id):
+            _insert_draft(conn, thread_id, job, "connection_note", settings, stamp,
+                          _contact_for(conn, thread_id))
+        return thread_id
+
+
+def record_referral_invite(conn, job_id, thread_id, settings) -> None:
+    with transaction(conn):
+        record_outcome(conn, "connection_requested", settings,
+                       job_id=job_id, outreach_id=thread_id)
+        conn.execute(
+            "UPDATE prospects SET status = 'connection_sent' WHERE id = "
+            "(SELECT prospect_id FROM outreach WHERE id = ?) AND status IN ('queued','manual')",
+            (thread_id,),
+        )
+
+
+def record_confirmed_job_invites(db_path, prospect_id: int) -> None:
+    """Promote job drafts when the shared connection check finds an acceptance."""
+    from contextlib import closing
+    from .settings import load_settings
+
+    with closing(connect(db_path)) as conn, transaction(conn):
+        threads = conn.execute(
+            "SELECT e.job_id, o.id FROM outreach o JOIN job_events e ON e.outreach_id = o.id "
+            "WHERE o.prospect_id = ? AND o.closed_at IS NULL AND e.event = 'connection_requested'",
+            (prospect_id,),
+        ).fetchall()
+        if threads:
+            settings = load_settings()
+            for thread in threads:
+                record_outcome(conn, "accepted", settings,
+                               job_id=thread["job_id"], outreach_id=thread["id"])
 
 
 # --- matching ---------------------------------------------------------------

@@ -125,3 +125,30 @@ def test_pending_profile_leaves_queue_without_sending(tmp_path, monkeypatch, cap
     finally:
         conn.close()
     assert "already pending" in capsys.readouterr().out
+
+
+def test_referral_invite_confirms_pending_on_profile():
+    html = profile_html(
+        '<button onclick="document.querySelector(\'#send\').hidden=false">Connect</button>'
+        '<button id="send" hidden onclick="this.remove(); '
+        "document.querySelector('#actions button').textContent='Pending'"
+        '">Send without a note</button>',
+        show_more=False,
+    )
+
+    async def check():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page()
+                await page.route("**/*", lambda route: route.fulfill(
+                    content_type="text/html", body=html,
+                ))
+                result = await browser_actions.send_connection_request(
+                    page, "https://example.test/in/person/", confirm=True,
+                )
+                assert result == "sent"
+            finally:
+                await browser.close()
+
+    asyncio.run(check())

@@ -445,6 +445,21 @@ _PROFILE_TOP_CARD = (
 )
 
 
+def _profile_connection_controls(page):
+    return page.locator(_PROFILE_TOP_CARD).first.locator(
+        ':is(a, button, [role="button"]):visible'
+        ':not([role="menu"] *, [role="menuitem"], [aria-hidden="true"], [aria-hidden="true"] *)'
+    )
+
+
+def _pending_connection_control(controls):
+    return controls.filter(has_text=re.compile(r"^\s*Pending\s*$")).or_(
+        controls.and_(controls.page.locator(
+            '[componentkey^="ConnectButton"][componentkey$="_pending"]'
+        ))
+    )
+
+
 async def _find_connection_action(page):
     """Return (state, control) for the profile top card, excluding sidebars.
 
@@ -455,15 +470,8 @@ async def _find_connection_action(page):
     # LinkedIn's current top card uses an h2 for the name and can contain
     # duplicate responsive controls. Match the card key and visible actions.
     top_card = page.locator(_PROFILE_TOP_CARD).first
-    controls = top_card.locator(
-        ':is(a, button, [role="button"]):visible'
-        ':not([role="menu"] *, [role="menuitem"], [aria-hidden="true"], [aria-hidden="true"] *)'
-    )
-    pending = controls.filter(has_text=re.compile(r"^\s*Pending\s*$")).or_(
-        controls.and_(top_card.locator(
-            '[componentkey^="ConnectButton"][componentkey$="_pending"]'
-        ))
-    )
+    controls = _profile_connection_controls(page)
+    pending = _pending_connection_control(controls)
     inline = controls.filter(has_text=re.compile(r"^\s*Connect\s*$")).or_(
         controls.and_(top_card.locator(
             '[componentkey^="ConnectButton"][componentkey$="_connect"], '
@@ -515,53 +523,79 @@ async def _find_connection_action(page):
     return None, None
 
 
+async def search_people(page, url: str) -> list[dict]:
+    """Search LinkedIn's second- and third-degree network."""
+    await page.goto(url + "&network=%5B%22S%22%2C%22O%22%5D",
+                    wait_until="domcontentloaded")
+    _assert_invite_session(page)
+    people = await get_users(page)
+    _assert_invite_session(page)
+    return people
+
+
+def _assert_invite_session(page) -> None:
+    if _is_checkpoint(page.url):
+        raise CheckpointError("LinkedIn showed a security checkpoint.")
+    if _blocked(page.url):
+        raise RuntimeError("Saved session has expired. Re-run `python cli.py login`.")
+
+
+async def send_connection_request(page, profile_url: str, message: str = "",
+                                  *, confirm: bool = False) -> str:
+    """Return sent, pending, or unavailable for this profile."""
+    await page.goto(profile_url, wait_until="domcontentloaded")
+    _assert_invite_session(page)
+    state, connect = await _find_connection_action(page)
+    _assert_invite_session(page)
+    if state == "pending":
+        return "pending"
+    if connect is None:
+        return "unavailable"
+
+    await connect.click()
+    _assert_invite_session(page)
+    if message:
+        await page.get_by_role("button", name="Add a note").click()
+        await page.locator("textarea[name='message']").fill(message)
+        send = page.get_by_role("button", name="Send invitation")
+    else:
+        send = page.get_by_role("button", name="Send without a note")
+
+    try:
+        await send.click(timeout=8000)
+        _assert_invite_session(page)
+        if confirm:
+            pending = _pending_connection_control(_profile_connection_controls(page))
+            await pending.first.wait_for(state="visible", timeout=8000)
+    except PlaywrightTimeoutError:
+        _assert_invite_session(page)
+        if confirm:
+            raise RuntimeError(
+                "LinkedIn did not confirm the invite. Check the profile before retrying."
+            ) from None
+        return "unavailable"
+    _assert_invite_session(page)
+    return "sent"
+
+
 async def connect_users(page, users: list[dict]) -> None:
-    """Connect with a list of users on LinkedIn.
-
-    The caller supplies the already-open page so connection requests reuse the
-    current browser/context. Each user is a dict with keys 'profile_url' and
-    optionally 'message'. Browser lifetime is owned by the caller.
-    """
+    """Send connection requests for the general prospect queue."""
     for n, user in enumerate(users):
-        profile_url = user["profile_url"]
-        message = user.get("message", "")
-
         if n:
             await asyncio.sleep(random.uniform(20, 60))
 
-        await page.goto(profile_url, wait_until="domcontentloaded")
-
-        if _is_checkpoint(page.url):
-            raise CheckpointError(f"Checkpoint hit while loading {profile_url}.")
-
-        state, connect = await _find_connection_action(page)
-        if state == "pending":
-            mark_connection_sent(user["id"])
-            print(f"Connection request already pending for {profile_url}")
-            continue
-        if connect is None:
-            print(f"Could not find Connect button for {profile_url}")
+        profile_url = user["profile_url"]
+        result = await send_connection_request(page, profile_url, user.get("message", ""))
+        if result == "unavailable":
+            print(f"Could not send a connection request to {profile_url}")
             continue
 
-        await connect.click()
-
-        # The invite dialog is rendered in a shadow root; Playwright's role and
-        # CSS locators pierce it. Step 1 offers "Add a note" / "Send without a
-        # note"; the note textarea and "Send invitation" only exist after Add.
-        if message:
-            await page.get_by_role("button", name="Add a note").click()
-            await page.locator("textarea[name='message']").fill(message)
-            send = page.get_by_role("button", name="Send invitation")
-        else:
-            send = page.get_by_role("button", name="Send without a note")
-
-        try:
-            await send.click(timeout=8000)
-        except Exception:
-            print(f"Could not find Send button for {profile_url}")
-            continue
         mark_connection_sent(user["id"])
-        print(f"Sent connection request to {profile_url}")
+        if result == "pending":
+            print(f"Connection request already pending for {profile_url}")
+        else:
+            print(f"Sent connection request to {profile_url}")
+
 
 _COMPANY_CHIP = 'main a[href*="/company/"]'
 _MESSAGE_TEXT = re.compile(r"^Message$")

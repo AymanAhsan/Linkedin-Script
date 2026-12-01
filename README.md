@@ -215,6 +215,7 @@ own clients. [Google's restricted scope verification guide](https://developers.g
 | `python cli.py sync-jobs [--dry-run] [--source NAME]` | Fetch, filter, dedupe, draft, queue follow-ups, notify. |
 | `python cli.py add-job URL [--title --company --description-file --deadline --force]` | Paste a posting. Greenhouse and Lever board URLs fill themselves in; others need `--title` and `--company`. |
 | `python cli.py view-jobs [--status STATUS]` | List jobs. |
+| `python cli.py connect-for-job JOB_ID [--limit N] [--send]` | Search for unconnected engineers at the job's company. Preview one candidate by default or pass `--send` to send and log invites. |
 | `python cli.py review-jobs [--job ID] [--no-interactive]` | One pass through the queue: copy, open, edit, log the send, dismiss. |
 | `python cli.py edit-draft DRAFT_ID [--text TEXT]` | Change a draft. |
 | `python cli.py draft-job JOB_ID [--force-new]` | Redraft; `--force-new` overrides the existing-conversation block. |
@@ -224,14 +225,29 @@ own clients. [Google's restricted scope verification guide](https://developers.g
 | `python cli.py set-company-policy X --referral-before-apply yes --evidence "..."` | Record a referral-first policy you verified. |
 | `python cli.py job-watchlist` | Openings, known contacts and search links for watched companies. |
 
-Job commands don't appear in `python cli.py --help`; use `python cli.py <command> --help`.
+Use `python cli.py <command> --help` to see the options for any job command.
+
+To find new referral contacts for job 42:
+
+```powershell
+python cli.py connect-for-job 42
+python cli.py connect-for-job 42 --send
+python cli.py check-replies
+python cli.py review-jobs --job 42
+```
+
+The search uses your saved LinkedIn session and checks engineering headlines
+for the job's company. Sending uses your existing daily connection cap and
+sends invitations without a note. After `check-replies` confirms an acceptance,
+the referral message appears in the review queue for you to send.
 
 ### How it interacts with the auto-send flow
 
 Anyone linked to a job draft, or added by hand, is marked
-`outreach_owner = 'jobs'` and skipped by the automated connect and message
-steps. A queued person also moves to status `manual`. Dismissing an untouched
-thread hands them back.
+`outreach_owner = 'jobs'` and skipped by the general queue's automated connect
+and message steps. The job-specific command logs its invites under the job.
+A queued person also moves to status `manual` when claimed for a draft.
+Dismissing an untouched thread hands them back.
 
 The first run of any command adds that column to `state.db` and saves a copy as
 `state.db.pre-jobs.bak`.
