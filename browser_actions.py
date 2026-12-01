@@ -24,11 +24,13 @@ from config import first_degree_search_url
 from db import (
     add_first_degree_prospects,
     add_prospects,
+    blacklisted_keys,
     find_queued_prospects,
     get_conn,
     mark_connection_sent,
     mark_email_required,
     mark_messaged,
+    profile_key,
     select_first_degree_targets,
 )
 from env_config import STORAGE_STATE
@@ -261,7 +263,7 @@ async def _go_next_page(page) -> bool:
     return True
 
 
-async def get_users(page) -> list[dict]:
+async def get_users(page, db_path: str = "state.db") -> list[dict]:
     """Collect people from LinkedIn search results, paging until enough are found.
 
     Reads the target from config["find_users"]; when unset, only the current page
@@ -270,11 +272,14 @@ async def get_users(page) -> list[dict]:
     dicts with keys 'name', 'profile_url', 'degree' ('1st'/'2nd'/'3rd+'),
     'headline', 'location' and 'connect_state' ('connect', 'pending', or None
     when there is no Connect control, e.g. 1st degree). Company is not a separate
-    field on the page; it lives in the free-text headline.
+    field on the page; it lives in the free-text headline. Blacklisted people
+    are left out and do not count toward the target.
     """
     target = load_config().get("find_users")
     _dbg(f"target={target if target is not None else 'current page only'}")
 
+    blacklist = blacklisted_keys(db_path)
+    seen: set[str] = set()
     collected: dict[str, dict] = {}
     page_no = 1
     while True:
@@ -286,9 +291,13 @@ async def get_users(page) -> list[dict]:
 
         new = 0
         for u in await _scrape_page(page):
-            if u["profile_url"] not in collected:
-                collected[u["profile_url"]] = u
-                new += 1
+            url = u["profile_url"]
+            if url in seen:
+                continue
+            seen.add(url)
+            new += 1  # a page of only blacklisted people must not end paging
+            if profile_key(url) not in blacklist:
+                collected[url] = u
         _dbg(f"{new} new, {len(collected)} total")
 
         if target is None or len(collected) >= target:
@@ -618,7 +627,7 @@ async def connect_users(page, users: list[dict]) -> None:
             continue
         if result == "email_required":
             mark_email_required(user["id"])
-            print(f"Removed from queue, email required to connect: {profile_url}")
+            print(f"Blacklisted, email required to connect: {profile_url}")
             continue
 
         mark_connection_sent(user["id"])
@@ -797,7 +806,7 @@ async def message_first_degree_matches(
     if _is_checkpoint(page.url):
         raise CheckpointError(f"Checkpoint hit while loading {url}.")
 
-    matches = await get_users(page)  # same card scraper as the Connect-search flow
+    matches = await get_users(page, db_path)  # same card scraper as the Connect-search flow
     _dbg(f"{len(matches)} 1st-degree match(es) for keywords={keywords!r}")
     if not matches:
         return

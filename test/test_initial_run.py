@@ -22,7 +22,7 @@ import pytest
 from playwright.async_api import async_playwright
 
 import browser_actions
-from db import get_conn
+from db import blacklist_prospect, get_conn
 
 PEOPLE = [
     ("Ada Lovelace", "https://www.linkedin.com/in/ada-lovelace", "Software Engineer at Stripe", "New York, NY", "connect"),
@@ -72,20 +72,20 @@ def search_url(tmp_path):
     return page.as_uri()
 
 
-async def _scrape(url):
+async def _scrape(url, *args):
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(channel="chrome", headless=True)
         try:
             page = await browser.new_page()
             await page.goto(url, wait_until="domcontentloaded")
             assert not browser_actions._blocked(page.url)
-            return await browser_actions.get_users(page)
+            return await browser_actions.get_users(page, *args)
         finally:
             await browser.close()
 
 
 def test_initial_run_queues_everyone(search_url, db_path):
-    users = asyncio.run(_scrape(search_url))
+    users = asyncio.run(_scrape(search_url, db_path))
     assert len(users) == len(PEOPLE)
 
     browser_actions.queue_users(users, db_path)
@@ -108,7 +108,7 @@ def test_initial_run_queues_everyone(search_url, db_path):
 
 
 def test_queueing_twice_does_not_duplicate(search_url, db_path):
-    users = asyncio.run(_scrape(search_url))
+    users = asyncio.run(_scrape(search_url, db_path))
     browser_actions.queue_users(users, db_path)
     browser_actions.queue_users(users, db_path)
 
@@ -118,6 +118,20 @@ def test_queueing_twice_does_not_duplicate(search_url, db_path):
     finally:
         conn.close()
     assert count == len(PEOPLE)
+
+
+def test_blacklisted_people_are_not_searchable(search_url, db_path):
+    browser_actions.queue_users(asyncio.run(_scrape(search_url, db_path)), db_path)
+    conn = get_conn(db_path)
+    try:
+        with conn:
+            blacklist_prospect(conn, conn.execute(
+                "SELECT id FROM prospects WHERE name = 'Ada Lovelace'").fetchone()[0])
+    finally:
+        conn.close()
+
+    users = asyncio.run(_scrape(search_url, db_path))
+    assert [u["name"] for u in users] == ["Grace Hopper", "Alan Turing"]
 
 
 if __name__ == "__main__":

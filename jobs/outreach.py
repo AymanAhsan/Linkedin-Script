@@ -6,6 +6,8 @@ Nothing here sends anything. Drafts are text the user copies into LinkedIn.
 
 from datetime import datetime, timedelta
 
+import db as legacy_db
+
 from . import contacts, drafts, resume
 from .models import EVENTS
 from .store import connect, get_job, now_iso, transaction
@@ -117,6 +119,8 @@ REFERRAL_SEARCH_REASON = "LinkedIn referral search"
 
 def referral_invite_candidate(conn, job, person: dict) -> bool:
     """Exclude known relationships, allowing pending results only for retry recovery."""
+    if legacy_db.is_blacklisted(conn, person["profile_url"]):
+        return False
     row = conn.execute(
         "SELECT p.status, p.connection_sent_at, p.connected_at, p.messaged_at, "
         "o.closed_at, jc.reason FROM prospects p "
@@ -181,24 +185,13 @@ def record_referral_invite(conn, job_id, thread_id, settings) -> None:
 
 
 def drop_email_required(conn, thread_id: int) -> None:
-    """Undo a staged invite for someone LinkedIn won't let us invite.
-
-    Not a user dismissal: that would hand the person back to the queue.
-    """
+    """Blacklist someone LinkedIn won't let us invite, undoing the staged invite."""
     with transaction(conn):
-        conn.execute(
-            "UPDATE prospects SET status = 'email_required' WHERE id = "
-            "(SELECT prospect_id FROM outreach WHERE id = ?)", (thread_id,),
-        )
-        conn.execute(
-            "UPDATE outreach SET closed_at = ?, closed_reason = 'email_required', "
-            "follow_up_due = NULL WHERE id = ?", (now_iso(), thread_id),
-        )
-        conn.execute(
-            "UPDATE drafts SET status = 'cancelled' "
-            "WHERE outreach_id = ? AND status = 'open'", (thread_id,),
-        )
-        conn.execute("DELETE FROM job_contacts WHERE outreach_id = ?", (thread_id,))
+        row = conn.execute(
+            "SELECT prospect_id FROM outreach WHERE id = ?", (thread_id,)
+        ).fetchone()
+        if row:
+            legacy_db.blacklist_prospect(conn, row["prospect_id"])
 
 
 def record_confirmed_job_invites(db_path, prospect_id: int) -> None:

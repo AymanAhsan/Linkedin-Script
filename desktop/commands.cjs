@@ -1,6 +1,6 @@
 'use strict';
 
-const prospectStatuses = ['queued', 'connection_sent', 'connected', 'messaged', 'replied', 'manual', 'email_required'];
+const prospectStatuses = ['queued', 'connection_sent', 'connected', 'messaged', 'replied', 'manual'];
 const jobStatuses = ['new', 'review', 'rejected', 'applied', 'interview', 'dismissed'];
 const events = ['connection_requested', 'accepted', 'message_sent', 'replied', 'referral_submitted',
   'applied', 'interview', 'follow_up_sent', 'dismissed'];

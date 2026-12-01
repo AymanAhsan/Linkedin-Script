@@ -190,7 +190,10 @@ def test_connect_for_job_drops_email_required_contact(db, settings, monkeypatch)
         assert len(tried) == 2 and len(pauses) == 1
         statuses = {row["name"]: row["status"]
                     for row in conn.execute("SELECT name, status FROM prospects")}
-        assert statuses == {"erin": "email_required", "frank": "connection_sent"}
+        assert statuses == {"frank": "connection_sent"}
+        assert conn.execute("SELECT name FROM blacklist").fetchone()[0] == "erin"
+        for table in ("outreach", "contact_facts", "job_contacts"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
         card = review.job_card(conn, store.get_job(conn, job_id), settings, NOW)
         assert [person["name"] for person in card["people"]] == ["frank"]
         assert not card["drafts"]
@@ -198,14 +201,9 @@ def test_connect_for_job_drops_email_required_contact(db, settings, monkeypatch)
         asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 2, settings))
         assert len(tried) == 2
 
-        # Dropped from the general queue: no thread exists, still never suggested.
-        legacy_db.add_prospect(conn, "gail", "https://www.linkedin.com/in/gail/",
-                               None, "Backend Engineer at Acme")
-        conn.execute("UPDATE prospects SET status = 'email_required' WHERE name = 'gail'")
-        conn.commit()
-        contacts.refresh_facts(conn, settings)
-        ranked = contacts.rank_contacts(conn, store.get_job(conn, job_id), settings)
-        assert {person["name"] for person in ranked.values()} == {"frank"}
+        with pytest.raises(ValueError, match="blacklisted"):
+            contacts.add_contact(conn, "erin", "https://www.linkedin.com/in/erin",
+                                 "Acme", settings)
     finally:
         conn.close()
 

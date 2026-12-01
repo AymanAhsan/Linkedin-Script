@@ -184,7 +184,7 @@ async def _connect_for_job(conn, job_id, limit, send, daily_limit, settings) -> 
                     continue
                 if result == "email_required":
                     outreach.drop_email_required(conn, thread)
-                    print(f"Skipped {person['name']}: LinkedIn requires their email to connect.")
+                    print(f"Blacklisted {person['name']}: LinkedIn requires their email to connect.")
                     continue
                 outreach.record_referral_invite(conn, job_id, thread, settings)
                 if result == "sent":

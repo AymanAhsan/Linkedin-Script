@@ -10,9 +10,6 @@ PROSPECT_STATUSES = (
     "replied",
     # Added by hand through the job workflow; no automated flow ever selects it.
     "manual",
-    # LinkedIn demands their email to connect. Out of the queue for good; the
-    # row stays so a later search cannot queue them again.
-    "email_required",
 )
 
 # Create a table to store the state
@@ -29,6 +26,13 @@ CREATE TABLE IF NOT EXISTS prospects (
     connected_at TEXT,
     messaged_at  TEXT,
     outreach_owner TEXT
+);
+-- People who must never be searched up or queued again.
+CREATE TABLE IF NOT EXISTS blacklist (
+    profile_url TEXT PRIMARY KEY COLLATE NOCASE,  -- stored without a trailing slash
+    name        TEXT,
+    reason      TEXT NOT NULL,
+    added_at    TEXT NOT NULL
 );
 """
 
@@ -67,7 +71,58 @@ def get_conn(path="state.db"):
     _ensure_owner_column(conn, str(path))
     return conn
 
+def is_blacklisted(conn, profile_url):
+    return conn.execute(
+        "SELECT 1 FROM blacklist WHERE profile_url = rtrim(?, '/')", (profile_url,)
+    ).fetchone() is not None
+
+
+def blacklisted_keys(path="state.db"):
+    """profile_key() of everyone blacklisted. Never creates or writes the file."""
+    if not Path(path).exists():
+        return set()
+    uri = f"{Path(path).resolve().as_uri()}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=10)
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'blacklist'").fetchone():
+            return set()
+        return {profile_key(row[0]) for row in conn.execute("SELECT profile_url FROM blacklist")}
+    finally:
+        conn.close()
+
+
+def profile_key(profile_url):
+    return profile_url.rstrip("/").lower()
+
+
+def blacklist_prospect(conn, prospect_id, reason="email_required"):
+    """Move a prospect to the blacklist, dropping any job outreach for them.
+
+    The caller commits.
+    """
+    person = conn.execute(
+        "SELECT name, profile_url FROM prospects WHERE id = ?", (prospect_id,)
+    ).fetchone()
+    if person is None:
+        return
+    conn.execute(
+        "INSERT OR IGNORE INTO blacklist (profile_url, name, reason, added_at) "
+        "VALUES (rtrim(?, '/'), ?, ?, ?)",
+        (person["profile_url"], person["name"], reason, datetime.now().isoformat()),
+    )
+    # The job tables only exist once a job command has run.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'outreach'").fetchone():
+        threads = "SELECT id FROM outreach WHERE prospect_id = ?"
+        for table in ("job_events", "drafts", "job_contacts"):
+            conn.execute(f"DELETE FROM {table} WHERE outreach_id IN ({threads})", (prospect_id,))
+        for table in ("outreach", "contact_facts"):
+            conn.execute(f"DELETE FROM {table} WHERE prospect_id = ?", (prospect_id,))
+    conn.execute("DELETE FROM prospects WHERE id = ?", (prospect_id,))
+
+
 def add_prospect(conn, name, profile_url, company=None, title=None):
+    if is_blacklisted(conn, profile_url):
+        return
     conn.execute(
         "INSERT OR IGNORE INTO prospects (name, profile_url, company, title) VALUES (?, ?, ?, ?)",
         (name, profile_url, company, title)
@@ -77,6 +132,7 @@ def add_prospect(conn, name, profile_url, company=None, title=None):
 
 def add_prospects(conn, prospects):
     """Insert multiple prospects in one transaction."""
+    prospects = [p for p in prospects if not is_blacklisted(conn, p[1])]
     print(f"Adding {len(prospects)} prospects to the database...")
     conn.executemany(
         "INSERT OR IGNORE INTO prospects (name, profile_url, company, title) "
@@ -188,13 +244,13 @@ def mark_connection_sent(prospect_id, db_path="state.db"):
 
 
 def mark_email_required(prospect_id, db_path="state.db"):
-    """Drop a prospect who cannot be invited without their email address."""
+    """Blacklist a prospect who cannot be invited without their email address."""
     conn = get_conn(path=db_path)
-    conn.execute(
-        "UPDATE prospects SET status = 'email_required' WHERE id = ?", (prospect_id,)
-    )
-    conn.commit()
-    conn.close()
+    try:
+        with conn:
+            blacklist_prospect(conn, prospect_id)
+    finally:
+        conn.close()
 
 
 def mark_connected(prospect_id, db_path="state.db"):
@@ -293,6 +349,7 @@ def add_first_degree_prospects(conn, people):
     without a second query.
     """
     now = datetime.now().isoformat()
+    people = [p for p in people if not is_blacklisted(conn, p["profile_url"])]
     conn.executemany(
         "INSERT OR IGNORE INTO prospects "
         "(name, profile_url, company, title, status, connected_at) "

@@ -47,8 +47,9 @@ days ago, not yet messaged". `prospects` table: `id`, `name`, `profile_url`, `co
 `title`, `status`, `connected_at`, `messaged_at`.
 
 Status flow: `queued` → `connection_sent` → `connected` → `messaged` → `replied`.
-`email_required` is terminal: LinkedIn demanded the member's email, so they are
-never invited. The row is kept so search cannot re-queue them.
+If LinkedIn demands a member's email before inviting, they are moved from
+`prospects` to the `blacklist` table. Search results omit blacklisted people and
+every insert into `prospects` must skip them.
 
 ## Key constraints
 

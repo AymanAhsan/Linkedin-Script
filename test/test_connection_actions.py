@@ -180,12 +180,18 @@ def test_email_required_profile_leaves_queue(tmp_path, monkeypatch, message, pro
     asyncio.run(check())
     conn = db.get_conn(db_path)
     try:
-        row = conn.execute("SELECT * FROM prospects").fetchone()
-        assert row["status"] == "email_required"
-        assert row["connection_sent_at"] is None
-        assert db.select_prospects_to_connect(conn, 10) == []
-        db.add_prospects(conn, [("Test Person", profile_url, None, "Engineer")])
-        assert db.select_prospects_to_connect(conn, 10) == []
+        assert conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0] == 0
+        row = conn.execute("SELECT * FROM blacklist").fetchone()
+        assert (row["name"], row["reason"]) == ("Test Person", "email_required")
+        # Neither the exact URL nor a slash or case variant gets back in.
+        for url in (profile_url, profile_url.rstrip("/").upper()):
+            db.add_prospects(conn, [("Test Person", url, None, "Engineer")])
+            db.add_prospect(conn, "Test Person", url)
+            assert db.add_first_degree_prospects(
+                conn, [{"name": "Test Person", "profile_url": url}]
+            ) == {}
+        assert conn.execute("SELECT COUNT(*) FROM prospects").fetchone()[0] == 0
+        assert db.blacklisted_keys(db_path) == {db.profile_key(profile_url)}
     finally:
         conn.close()
 
