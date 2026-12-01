@@ -111,7 +111,7 @@ def _upsert_fact(conn, prospect_id, ck, company, source, kind, ccny):
 def refresh_facts(conn, settings) -> None:
     """Derive employer facts from headlines and the old search company. Idempotent."""
     aliases = settings.get("company_aliases")
-    ccny_names = [n.casefold() for n in settings.get("ccny_names", [])]
+    ccny_names = [n.casefold() for n in settings.get("College_names", [])]
     rows = conn.execute("SELECT id, company, title FROM prospects").fetchall()
     with transaction(conn):
         for row in rows:
@@ -281,7 +281,7 @@ def search_links(company: str, role_family: str | None, settings,
         return "https://www.linkedin.com/search/results/people/?" + urlencode({"keywords": keywords})
 
     title = _SEARCH_TITLE.get(role_family or "general", "software engineer")
-    ccny = (settings.get("ccny_names") or ["CCNY"])[0]
+    ccny = (settings.get("College_names") or ["CCNY"])[0]
     links = [(f"{title.title()}s at {company}", url(f'"{company}" {title}'))]
     if title != "software engineer":
         links.append((f"Software engineers at {company}", url(f'"{company}" software engineer')))

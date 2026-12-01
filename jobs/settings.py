@@ -25,7 +25,7 @@ RESUME_FILES["general"] = RESUME_FILES["backend"]
 
 DEFAULTS = {
     "graduation": "2027-12",
-    "ccny_names": ["CCNY", "City College of New York", "City College"],
+    "College_names": ["CCNY", "City College of New York", "City College"],
     "filters": {
         "role_families": [
             "backend", "platform", "developer_tools", "product",

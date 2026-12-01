@@ -96,7 +96,7 @@ def test_built_in_rules_survive_every_filter_being_open(tmp_path, title, descrip
 @pytest.mark.parametrize("raw, named", [
     ({"graduation": "*"}, "graduation"),
     ({"sender_name": "*"}, "sender_name"),
-    ({"ccny_names": ["CCNY", "*"]}, "ccny_names"),
+    ({"College_names": ["CCNY", "*"]}, "College_names"),
     ({"filters": "*"}, "filters"),
     ({"high_fit_score": "*"}, "high_fit_score"),
     ({"company_aliases": {"Citigroup": "*"}}, "company_aliases.Citigroup"),
