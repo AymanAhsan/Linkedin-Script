@@ -180,6 +180,27 @@ def record_referral_invite(conn, job_id, thread_id, settings) -> None:
         )
 
 
+def drop_email_required(conn, thread_id: int) -> None:
+    """Undo a staged invite for someone LinkedIn won't let us invite.
+
+    Not a user dismissal: that would hand the person back to the queue.
+    """
+    with transaction(conn):
+        conn.execute(
+            "UPDATE prospects SET status = 'email_required' WHERE id = "
+            "(SELECT prospect_id FROM outreach WHERE id = ?)", (thread_id,),
+        )
+        conn.execute(
+            "UPDATE outreach SET closed_at = ?, closed_reason = 'email_required', "
+            "follow_up_due = NULL WHERE id = ?", (now_iso(), thread_id),
+        )
+        conn.execute(
+            "UPDATE drafts SET status = 'cancelled' "
+            "WHERE outreach_id = ? AND status = 'open'", (thread_id,),
+        )
+        conn.execute("DELETE FROM job_contacts WHERE outreach_id = ?", (thread_id,))
+
+
 def record_confirmed_job_invites(db_path, prospect_id: int) -> None:
     """Promote job drafts when the shared connection check finds an acceptance."""
     from contextlib import closing

@@ -83,6 +83,10 @@ the full design rationale and constraints.
   queued → connection_sent → connected → messaged → replied
   ```
 
+  If LinkedIn asks for a member's email before it will send the invite, that
+  person is skipped and moved to `email_required`. They leave the queue and a
+  later search does not queue them again.
+
   Daily caps are enforced by counting rows already timestamped since
   midnight, not by an in-memory counter, so the cap survives restarts.
 - **Search targeting**: [config.py](config.py) builds a LinkedIn people-search

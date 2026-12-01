@@ -146,6 +146,70 @@ def test_connect_for_job_previews_sends_and_prepares_referral(db, settings, monk
         conn.close()
 
 
+def test_connect_for_job_drops_email_required_contact(db, settings, monkeypatch):
+    import browser_actions
+    import cli
+
+    conn = store.connect(db)
+    job_id, _ = store.upsert_job(
+        conn, JobPosting("manual", "Acme", "Backend Intern", "https://example.test/job/1")
+    )
+    tried, pauses = [], []
+
+    @asynccontextmanager
+    async def playwright():
+        yield object()
+
+    async def noop(*args):
+        pass
+
+    async def launch(_):
+        return SimpleNamespace(close=noop), SimpleNamespace(new_page=noop)
+
+    async def search(page, url):
+        return [dict(name=name, headline="Backend Engineer at Acme", degree="2nd",
+                     connect_state="connect",
+                     profile_url=f"https://www.linkedin.com/in/{name}/")
+                for name in ("erin", "frank")]
+
+    async def invite(page, url, *, confirm):
+        tried.append(url)
+        return "email_required" if "erin" in url else "sent"
+
+    async def pause(seconds):
+        pauses.append(seconds)
+
+    monkeypatch.setattr(cli, "async_playwright", playwright)
+    monkeypatch.setattr(cli.asyncio, "sleep", pause)
+    monkeypatch.setattr(browser_actions, "launch", launch)
+    monkeypatch.setattr(browser_actions, "assert_logged_in", noop)
+    monkeypatch.setattr(browser_actions, "search_people", search)
+    monkeypatch.setattr(browser_actions, "send_connection_request", invite)
+    try:
+        asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 2, settings))
+        assert len(tried) == 2 and len(pauses) == 1
+        statuses = {row["name"]: row["status"]
+                    for row in conn.execute("SELECT name, status FROM prospects")}
+        assert statuses == {"erin": "email_required", "frank": "connection_sent"}
+        card = review.job_card(conn, store.get_job(conn, job_id), settings, NOW)
+        assert [person["name"] for person in card["people"]] == ["frank"]
+        assert not card["drafts"]
+
+        asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 2, settings))
+        assert len(tried) == 2
+
+        # Dropped from the general queue: no thread exists, still never suggested.
+        legacy_db.add_prospect(conn, "gail", "https://www.linkedin.com/in/gail/",
+                               None, "Backend Engineer at Acme")
+        conn.execute("UPDATE prospects SET status = 'email_required' WHERE name = 'gail'")
+        conn.commit()
+        contacts.refresh_facts(conn, settings)
+        ranked = contacts.rank_contacts(conn, store.get_job(conn, job_id), settings)
+        assert {person["name"] for person in ranked.values()} == {"frank"}
+    finally:
+        conn.close()
+
+
 class Fake:
     """A source double."""
 

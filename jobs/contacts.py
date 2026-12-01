@@ -236,7 +236,11 @@ def _reason(person: dict) -> str:
 def rank_contacts(conn, job_row, settings) -> dict:
     """{"primary", "backup", "recruiter"}, a role absent when nobody fits."""
     family = job_row["role_family"]
-    people = company_contacts(conn, job_row["company_key"])
+    people = [
+        p for p in company_contacts(conn, job_row["company_key"])
+        # Can't be invited, so only worth suggesting once a relationship exists.
+        if p["_row"]["status"] != "email_required" or p["relationship"] != "never"
+    ]
     engineers = [p for p in people if p["kind"] != "recruiter"]
     recruiters = [p for p in people if p["kind"] == "recruiter"]
 

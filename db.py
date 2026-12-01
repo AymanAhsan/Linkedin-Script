@@ -10,6 +10,9 @@ PROSPECT_STATUSES = (
     "replied",
     # Added by hand through the job workflow; no automated flow ever selects it.
     "manual",
+    # LinkedIn demands their email to connect. Out of the queue for good; the
+    # row stays so a later search cannot queue them again.
+    "email_required",
 )
 
 # Create a table to store the state
@@ -179,6 +182,16 @@ def mark_connection_sent(prospect_id, db_path="state.db"):
     conn.execute(
         "UPDATE prospects SET status = 'connection_sent', connection_sent_at = ? WHERE id = ?",
         (now, prospect_id)
+    )
+    conn.commit()
+    conn.close()
+
+
+def mark_email_required(prospect_id, db_path="state.db"):
+    """Drop a prospect who cannot be invited without their email address."""
+    conn = get_conn(path=db_path)
+    conn.execute(
+        "UPDATE prospects SET status = 'email_required' WHERE id = ?", (prospect_id,)
     )
     conn.commit()
     conn.close()

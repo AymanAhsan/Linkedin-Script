@@ -27,6 +27,7 @@ from db import (
     find_queued_prospects,
     get_conn,
     mark_connection_sent,
+    mark_email_required,
     mark_messaged,
     select_first_degree_targets,
 )
@@ -540,9 +541,28 @@ def _assert_invite_session(page) -> None:
         raise RuntimeError("Saved session has expired. Re-run `python cli.py login`.")
 
 
+_EMAIL_PROMPT = re.compile(r"enter their email to connect", re.IGNORECASE)
+
+
+async def _email_required(page) -> bool:
+    """True if the invite dialog demands the member's email address.
+
+    Waits for the dialog to render either way; the normal one has no prompt.
+    """
+    prompt = page.get_by_text(_EMAIL_PROMPT)
+    dialog_ready = prompt.or_(page.get_by_role("button", name="Add a note")).or_(
+        page.get_by_role("button", name="Send without a note")
+    )
+    try:
+        await dialog_ready.first.wait_for(state="visible", timeout=8000)
+    except PlaywrightTimeoutError:
+        return False
+    return await prompt.first.is_visible()
+
+
 async def send_connection_request(page, profile_url: str, message: str = "",
                                   *, confirm: bool = False) -> str:
-    """Return sent, pending, or unavailable for this profile."""
+    """Return sent, pending, unavailable, or email_required for this profile."""
     await page.goto(profile_url, wait_until="domcontentloaded")
     _assert_invite_session(page)
     state, connect = await _find_connection_action(page)
@@ -554,6 +574,10 @@ async def send_connection_request(page, profile_url: str, message: str = "",
 
     await connect.click()
     _assert_invite_session(page)
+    email_required = await _email_required(page)
+    _assert_invite_session(page)
+    if email_required:
+        return "email_required"
     if message:
         await page.get_by_role("button", name="Add a note").click()
         await page.locator("textarea[name='message']").fill(message)
@@ -569,6 +593,9 @@ async def send_connection_request(page, profile_url: str, message: str = "",
             await pending.first.wait_for(state="visible", timeout=8000)
     except PlaywrightTimeoutError:
         _assert_invite_session(page)
+        # A prompt that rendered after the buttons leaves Send disabled.
+        if await page.get_by_text(_EMAIL_PROMPT).first.is_visible():
+            return "email_required"
         if confirm:
             raise RuntimeError(
                 "LinkedIn did not confirm the invite. Check the profile before retrying."
@@ -588,6 +615,10 @@ async def connect_users(page, users: list[dict]) -> None:
         result = await send_connection_request(page, profile_url, user.get("message", ""))
         if result == "unavailable":
             print(f"Could not send a connection request to {profile_url}")
+            continue
+        if result == "email_required":
+            mark_email_required(user["id"])
+            print(f"Removed from queue, email required to connect: {profile_url}")
             continue
 
         mark_connection_sent(user["id"])
