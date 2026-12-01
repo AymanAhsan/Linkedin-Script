@@ -1,0 +1,62 @@
+{
+  "graduation": "2027-12",
+  "College_names": ["CCNY", "City College of New York", "City College"],
+  "filters": {
+    "role_families": ["backend", "platform", "developer_tools", "product", "applied_ai", "ml", "security", "general"],
+    "employment_types": ["internship", "new_grad"],
+    "locations": [],
+    "workplace": [],
+    "max_age_days": 45,
+    "title_include": [],
+    "title_exclude": ["high school"]
+  },
+  "high_fit_score": 70,
+  "urgency": {
+    "near_deadline_days": 7,
+    "fresh_posting_days": 3,
+    "fast_moving_companies": []
+  },
+  "company_aliases": {"Citigroup": "Citi"},
+  "sources": {
+    "greenhouse": [],
+    "lever": [],
+    "gmail": {
+      "enabled": false,
+      "label": "job-alerts",
+      "credentials_file": "~/.linkedin-outreach/gmail_client.json",
+      "token_file": "~/.linkedin-outreach/gmail_token.json",
+      "max_messages": 50
+    }
+  },
+  "watchlist": [],
+  "resume_dir": "~/OneDrive/Documents/ChatGPT/internship/Tailored Resumes",
+  "resumes": {
+    "backend": "Ayman_Ahsan_Backend_SWE_Resume.docx",
+    "product": "Ayman_Ahsan_Product_Engineer_Resume.docx",
+    "applied_ai": "Ayman_Ahsan_Applied_AI_Engineer_Resume.docx",
+    "developer_tools": "Ayman_Ahsan_Developer_Tools_DevEx_Resume.docx",
+    "platform": "Ayman_Ahsan_Platform_Infrastructure_Resume.docx",
+    "security": "Ayman_Ahsan_Security_Engineering_Resume.docx",
+    "ml": "Ayman_Ahsan_ML_Engineering_Resume.docx",
+    "general": "Ayman_Ahsan_Backend_SWE_Resume.docx"
+  },
+  "projects": {
+    "backend": "DocFi",
+    "platform": "DocFi",
+    "developer_tools": "CodeRelay",
+    "security": "Scanity",
+    "applied_ai": "Scanity",
+    "product": null,
+    "ml": null,
+    "general": "DocFi"
+  },
+  "sender_name": "Ayman",
+  "school_short": "CCNY",
+  "connection_note_limit": 300,
+  "follow_up_days": 7,
+  "notify": {"enabled": true},
+  "max_notifications_per_run": 5,
+  "sync_interval_minutes": 60,
+  "priority_window_days": 3,
+  "pause_rotation_for_new_openings": true
+}

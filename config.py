@@ -25,3 +25,21 @@ def link_builder(target_companies, titles, connected=False):
     if connected:
         url += "&connectionOf=me"
     return url
+
+
+_FIRST_DEGREE_SEARCH_TEMPLATE = (
+    "https://www.linkedin.com/search/results/people/"
+    "?keywords={keywords}&origin=GLOBAL_SEARCH_HEADER&network=%5B%22F%22%5D"
+    "&page={page}&spellCorrectionEnabled=true&prioritizeMessage=false"
+)
+
+
+def first_degree_search_url(keywords: str, page: int = 1) -> str:
+    """Search URL for 1st-degree connections matching `keywords`.
+
+    network=%5B%22F%22%5D is LinkedIn's own "1st degree connections" filter
+    (network=["F"] URL-encoded) -- the same one the search UI's "Connections"
+    checkbox sets -- so this only ever surfaces people already connected,
+    never a fresh Connect target.
+    """
+    return _FIRST_DEGREE_SEARCH_TEMPLATE.format(keywords=quote(keywords), page=page)

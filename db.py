@@ -1,5 +1,6 @@
 import sqlite3
 from datetime import datetime, timedelta
+from pathlib import Path
 
 PROSPECT_STATUSES = (
     "queued",
@@ -7,6 +8,8 @@ PROSPECT_STATUSES = (
     "connected",
     "messaged",
     "replied",
+    # Added by hand through the job workflow; no automated flow ever selects it.
+    "manual",
 )
 
 # Create a table to store the state
@@ -21,14 +24,44 @@ CREATE TABLE IF NOT EXISTS prospects (
     status       TEXT NOT NULL DEFAULT 'queued',
     connection_sent_at TEXT,
     connected_at TEXT,
-    messaged_at  TEXT
+    messaged_at  TEXT,
+    outreach_owner TEXT
 );
 """
+
+# Prospects the job workflow drafts outreach for. The user sends those by hand,
+# so every automated selector below has to skip them.
+_NOT_MANUAL = "COALESCE(outreach_owner, '') != 'jobs'"
+
+
+def _ensure_owner_column(conn, path):
+    """Additive migration for databases created before the job workflow."""
+    def missing():
+        return "outreach_owner" not in {
+            row[1] for row in conn.execute("PRAGMA table_info(prospects)")
+        }
+
+    if not missing():
+        return
+    if path != ":memory:" and conn.execute("SELECT 1 FROM prospects LIMIT 1").fetchone():
+        backup = sqlite3.connect(f"{path}.pre-jobs.bak")
+        try:
+            if not backup.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                conn.backup(backup)
+        finally:
+            backup.close()
+    try:
+        conn.execute("ALTER TABLE prospects ADD COLUMN outreach_owner TEXT")
+        conn.commit()
+    except sqlite3.OperationalError:
+        if missing():  # anything but another process winning the race
+            raise
 
 def get_conn(path="state.db"):
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _ensure_owner_column(conn, str(path))
     return conn
 
 def add_prospect(conn, name, profile_url, company=None, title=None):
@@ -67,12 +100,8 @@ def list_prospects(conn, statuses=None):
     return conn.execute(query, parameters).fetchall()
 
 
-def select_prospects_to_connect(conn, daily_limit, now=None):
-    """Return the queued prospects that may be connected with right now.
-
-    Only 'queued' rows qualify, oldest first, capped at whatever is left of
-    daily_limit after the requests already sent since midnight today.
-    """
+def remaining_connection_budget(conn, daily_limit, now=None):
+    """Count the connection requests still available today."""
     now = now or datetime.now()
     start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -81,19 +110,39 @@ def select_prospects_to_connect(conn, daily_limit, now=None):
         (start_of_today.isoformat(),),
     ).fetchone()[0]
 
-    remaining = daily_limit - sent_today
+    return max(0, daily_limit - sent_today)
+
+
+def select_prospects_to_connect(conn, daily_limit, now=None):
+    """Return queued prospects, oldest first, up to today's remaining cap."""
+    remaining = remaining_connection_budget(conn, daily_limit, now)
     if remaining <= 0:
         return []
     return conn.execute(
         "SELECT id, profile_url FROM prospects "
-        "WHERE status = 'queued' "
+        f"WHERE status = 'queued' AND {_NOT_MANUAL} "
         "ORDER BY id LIMIT ?",
         (remaining,),
     ).fetchall()
 
 
+def connection_lock(db_path="state.db"):
+    """Serialize invite runs that share a daily connection budget."""
+    from jobs.sync import file_lock
+
+    return file_lock(Path(f"{db_path}.invites.lock"))
+
+
 async def find_queued_prospects():
-    """Selects users from the database."""
+    """Send invites for the general prospect queue."""
+    with connection_lock() as held:
+        if not held:
+            print("Another connection-request run is active.")
+            return
+        await _send_queued_connections()
+
+
+async def _send_queued_connections():
     # Imported here: cli and browser_actions import this module at load time.
     from playwright.async_api import async_playwright
     import browser_actions
@@ -103,7 +152,10 @@ async def find_queued_prospects():
     conn = get_conn(path="state.db")
     daily_limit = config.get("daily_connection_limit", 10)
 
-    rows = select_prospects_to_connect(conn, daily_limit)
+    try:
+        rows = select_prospects_to_connect(conn, daily_limit)
+    finally:
+        conn.close()
     if not rows:
         print(f"Nothing to send: daily limit of {daily_limit} reached or queue empty.")
         return
@@ -151,7 +203,7 @@ def select_pending_connections(conn):
     the connections page down to.
     """
     return conn.execute(
-        "SELECT id, name, profile_url, connection_sent_at FROM prospects "
+        "SELECT id, name, profile_url, connection_sent_at, outreach_owner FROM prospects "
         "WHERE status = 'connection_sent' "
         "ORDER BY connection_sent_at ASC"
     ).fetchall()
@@ -170,7 +222,10 @@ async def check_replies(db_path="state.db"):
     import browser_actions
 
     conn = get_conn(path=db_path)
-    pending = select_pending_connections(conn)
+    try:
+        pending = select_pending_connections(conn)
+    finally:
+        conn.close()
     if not pending:
         print("Nothing pending: no prospects with status='connection_sent'.")
         return
@@ -199,11 +254,77 @@ async def check_replies(db_path="state.db"):
     matched = 0
     for vanity, row in by_vanity.items():
         if vanity in connections:
+            if row["outreach_owner"] == "jobs":
+                from jobs.outreach import record_confirmed_job_invites
+
+                record_confirmed_job_invites(db_path, row["id"])
             mark_connected(row["id"], db_path=db_path)
             matched += 1
             print(f"Connected: {row['name']} ({vanity})")
 
     print(f"{matched} of {len(pending)} pending invites confirmed connected.")
+
+def add_first_degree_prospects(conn, people):
+    """Insert already-1st-degree matches from a keyword sweep of existing
+    connections (see browser_actions.message_first_degree_matches).
+
+    These people are already connected -- often from before this tool
+    existed -- so they're inserted straight into status='connected',
+    skipping queued/connection_sent entirely; connected_at is set to "now"
+    since the real connect date isn't known. Duplicates (by profile_url) are
+    left untouched by INSERT OR IGNORE, so a person's real messaged_at from
+    a previous sweep survives.
+
+    Returns {profile_url: row} for every person in `people`, including ones
+    already on file, so the caller can check messaged_at and get an id
+    without a second query.
+    """
+    now = datetime.now().isoformat()
+    conn.executemany(
+        "INSERT OR IGNORE INTO prospects "
+        "(name, profile_url, company, title, status, connected_at) "
+        "VALUES (?, ?, ?, ?, 'connected', ?)",
+        [(p["name"], p["profile_url"], None, p.get("headline"), now) for p in people],
+    )
+    conn.commit()
+
+    urls = [p["profile_url"] for p in people]
+    placeholders = ", ".join("?" for _ in urls)
+    rows = conn.execute(
+        f"SELECT id, profile_url, messaged_at, outreach_owner FROM prospects "
+        f"WHERE profile_url IN ({placeholders})",
+        urls,
+    ).fetchall()
+    return {row["profile_url"]: row for row in rows}
+
+
+def select_first_degree_targets(conn, daily_limit, by_url, now=None):
+    """From an add_first_degree_prospects() result, the people still due a
+    first message, capped at whatever is left of daily_limit after messages
+    already sent today.
+
+    Shares the same daily_message_limit budget as select_prospects_to_message
+    so total outbound message volume stays bounded regardless of which flow
+    (connect-queue vs. this direct sweep) found the person -- matches
+    CLAUDE.md's "spread actions... vary run times" pacing intent.
+    """
+    now = now or datetime.now()
+    start_of_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    sent_today = conn.execute(
+        "SELECT COUNT(*) FROM prospects WHERE messaged_at >= ?",
+        (start_of_today.isoformat(),),
+    ).fetchone()[0]
+
+    remaining = daily_limit - sent_today
+    if remaining <= 0:
+        return []
+    due = [
+        row for row in by_url.values()
+        if row["messaged_at"] is None and row["outreach_owner"] != "jobs"
+    ]
+    return due[:remaining]
+
 
 def select_prospects_to_message(conn, daily_limit, wait_days, now=None):
     """Return connected prospects who are due their one follow-up message.
@@ -227,7 +348,8 @@ def select_prospects_to_message(conn, daily_limit, wait_days, now=None):
         return []
     return conn.execute(
         "SELECT id, name, profile_url, title FROM prospects "
-        "WHERE status = 'connected' AND messaged_at IS NULL AND connected_at <= ? "
+        f"WHERE status = 'connected' AND messaged_at IS NULL AND {_NOT_MANUAL} "
+        "AND connected_at <= ? "
         "ORDER BY connected_at ASC LIMIT ?",
         (cutoff.isoformat(), remaining),
     ).fetchall()

@@ -1,0 +1,14 @@
+[
+ {"id": "6ed76ce8-4156-4b60-b120-403538bd66cd", "text": "Software Engineer Intern",
+  "hostedUrl": "https://jobs.lever.co/examplecorp/6ed76ce8-4156-4b60-b120-403538bd66cd",
+  "categories": {"location": "New York, NY", "commitment": "Intern", "team": "Eng"},
+  "workplaceType": "hybrid", "createdAt": 1786469891368,
+  "descriptionPlain": "We build things.\nApply by: November 30, 2026",
+  "lists": [{"text": "Requirements", "content": "<li>Currently enrolled in a CS program</li><li>Knows Python</li>"}],
+  "additionalPlain": "Equal opportunity employer."},
+ {"id": "11111111-2222-3333-4444-555555555555", "text": "Platform Engineer",
+  "hostedUrl": "https://jobs.lever.co/examplecorp/11111111-2222-3333-4444-555555555555",
+  "categories": {"location": "Remote", "commitment": "Full-time"},
+  "workplaceType": "on-site", "createdAt": "not a number", "descriptionPlain": "Platform work.", "lists": []},
+ {"text": "Missing id and url"}
+]

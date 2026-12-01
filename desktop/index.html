@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Outreach Desk</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="overview.js"></script>
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <aside class="sidebar">
+    <div class="branding"><span aria-hidden="true" class="mark">↗</span><span>Outreach Desk</span></div>
+    <nav aria-label="Workspace">
+      <button type="button" data-route="overview" aria-current="page"><span aria-hidden="true">▦</span>Overview</button>
+      <button type="button" data-route="people"><span aria-hidden="true">◎</span>People</button>
+      <button type="button" data-route="jobs"><span aria-hidden="true">▤</span>Jobs</button>
+      <button type="button" data-route="watchlist"><span aria-hidden="true">✦</span>Watchlist</button>
+      <button type="button" data-route="activity"><span aria-hidden="true">≋</span>Activity</button>
+    </nav>
+    <div class="sidebar-bottom">
+      <button type="button" data-route="settings"><span aria-hidden="true">⚙</span>Settings</button>
+      <div class="workspace-status" id="workspace-status">Checking workspace</div>
+    </div>
+  </aside>
+  <div class="workspace">
+    <div class="toolbar">
+      <div id="breadcrumb">Overview</div>
+      <div class="toolbar-actions">
+        <button type="button" class="run-indicator" id="run-indicator" hidden>Command running</button>
+        <button type="button" id="refresh" class="button secondary">Refresh data</button>
+      </div>
+    </div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <main id="main" tabindex="-1" aria-busy="true">
+      <h1>Overview</h1>
+      <p class="lede">Reading the local workspace…</p>
+    </main>
+  </div>
+</body>
+</html>

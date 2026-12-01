@@ -36,9 +36,9 @@ the full design rationale and constraints.
 
    ```json
    {
-     "target_companies": ["Acme Corp"],
+     "target_companies": ["Meta"],
      "titles": ["Software Engineer", "SWE Intern"],
-     "daily_connection_limit": 8,
+     "daily_connection_limit": 15,
      "daily_message_limit": 1,
      "wait_days_before_message": 2,
      "find_users": 5,
@@ -131,3 +131,130 @@ keep:
 
 See [CLAUDE.md](CLAUDE.md) for the complete list of constraints and the
 reasoning behind each one.
+
+
+## Job discovery and referrals
+
+Finds relevant openings, picks who to ask for a referral, drafts the message and
+tracks it through to interview. It **never sends anything on LinkedIn**: you
+open the profile, paste and send, then log it. Design: [docs/job-workflow-design.md](docs/job-workflow-design.md).
+
+### Setup
+
+```powershell
+Copy-Item jobs_config.example.json jobs_config.json
+```
+
+Edit `jobs_config.json` (gitignored):
+
+- `sources.greenhouse`: `{"company": "Datadog", "board": "datadog"}`. The board is the slug in `boards.greenhouse.io/<board>`.
+- `sources.lever`: `{"company": "Palantir", "site": "palantir"}`, from `jobs.lever.co/<site>`.
+- `watchlist`: a few companies to network with before roles open.
+- `resume_dir`: the folder of role-specific résumés. Draft claims come only from these.
+- `filters`: role families, `employment_types`, `locations` (empty means anywhere), `workplace`, `max_age_days`, `title_include`, `title_exclude`. A `jobs_config.json` value replaces the default list.
+- `high_fit_score`, `follow_up_days`, `urgency`, `company_aliases`, `sync_interval_minutes`.
+
+Put `"*"` (or `["*"]`) in any `filters` field to leave that category unfiltered:
+
+```json
+"filters": {"locations": "*", "employment_types": "*", "max_age_days": "*"}
+```
+
+- `employment_types: "*"` also admits postings with no intern or new-grad wording. With no graduation statement either, these score below the default `high_fit_score` of 70, so they reach the review queue without a notification or priority.
+- `title_exclude: "*"` excludes nothing, including the default `high school`.
+- Non-engineering titles, senior titles, 2+ years of required experience, a required advanced degree, and a graduation window or internship year that rules you out are still rejected.
+- `"*"` in any setting outside `filters` is an error. Sources must name each company's board.
+- A previously rejected job is re-checked the next time a sync sees it.
+
+Two defaults worth checking: `locations` is empty, so roles abroad come through,
+and `max_age_days` is 45, which drops many roles that are older but still listed.
+
+### Gmail job alerts
+
+Gmail syncing is optional and disabled by default. If you want to import LinkedIn
+job alerts from Gmail, the current release requires you to supply your own Google
+OAuth client.
+
+1. Enable the Gmail API in your Google Cloud project. For a personal Gmail
+   account, configure the OAuth consent screen with an **External** audience in
+   **Testing** and add the Gmail address that receives your alerts as a test user.
+   Under **Data Access**, add `https://www.googleapis.com/auth/gmail.readonly`.
+   [Google's OAuth consent guide](https://developers.google.com/workspace/guides/configure-oauth-consent)
+2. Create a **Desktop app** OAuth client and save its downloaded JSON as
+   `~/.linkedin-outreach/gmail_client.json`. To use a different path, set
+   `sources.gmail.credentials_file` in `jobs_config.json`.
+   [Google's Gmail API quickstart](https://developers.google.com/workspace/gmail/api/quickstart/python)
+3. In Gmail, create the label `job-alerts` and a filter that applies it to LinkedIn
+   job-alert mail. Set `sources.gmail.enabled` to `true` in `jobs_config.json`.
+   If you use a different label, set `sources.gmail.label` to match.
+4. Run `python cli.py gmail-login` and approve read-only access in your browser.
+   The CLI saves your account's token locally at
+   `~/.linkedin-outreach/gmail_token.json` by default.
+
+If `gmail-login` reports that the credentials file is missing or unreadable,
+check that the downloaded OAuth client JSON is at the configured path. The CLI
+needs that file before it can open the browser. With an **External** app in
+**Testing**, authorization expires after seven days. Run `gmail-login` again to
+renew it. [Google's app audience documentation](https://support.google.com/cloud/answer/15549945)
+
+The alert parser has only been tested on synthetic emails. Check it against your
+own: `python cli.py sync-jobs` and compare `view-jobs` with the alert. Dry runs
+skip Gmail. You can also test saved messages with `--eml-dir FOLDER`.
+
+For a future public release, maintainers could provide an official Desktop OAuth
+client so users could skip Google Cloud setup. Each user would still sign in and
+authorize access to their own mailbox, with their token stored locally. Google
+classifies `gmail.readonly` as a restricted scope, so a public production release
+would generally require OAuth verification. Forks can continue to supply their
+own clients. [Google's restricted scope verification guide](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)
+
+### Daily use
+
+| Command | What it does |
+|---|---|
+| `python cli.py sync-jobs [--dry-run] [--source NAME]` | Fetch, filter, dedupe, draft, queue follow-ups, notify. |
+| `python cli.py add-job URL [--title --company --description-file --deadline --force]` | Paste a posting. Greenhouse and Lever board URLs fill themselves in; others need `--title` and `--company`. |
+| `python cli.py view-jobs [--status STATUS]` | List jobs. |
+| `python cli.py connect-for-job JOB_ID [--limit N] [--send]` | Search for unconnected engineers at the job's company. Preview one candidate by default or pass `--send` to send and log invites. |
+| `python cli.py review-jobs [--job ID] [--no-interactive]` | One pass through the queue: copy, open, edit, log the send, dismiss. |
+| `python cli.py edit-draft DRAFT_ID [--text TEXT]` | Change a draft. |
+| `python cli.py draft-job JOB_ID [--force-new]` | Redraft; `--force-new` overrides the existing-conversation block. |
+| `python cli.py record-outcome EVENT [--job ID] [--thread ID]` | `connection_requested`, `accepted`, `message_sent`, `replied`, `referral_submitted`, `applied`, `interview`, `follow_up_sent`, `dismissed`. |
+| `python cli.py add-contact NAME PROFILE_URL --company X [--job ID --connected --verified --ccny --mutual NAME --team T --kind recruiter]` | Add someone you picked. |
+| `python cli.py confirm-contact PROSPECT_ID --company X` | Confirm an employer (otherwise it stays unverified). |
+| `python cli.py set-company-policy X --referral-before-apply yes --evidence "..."` | Record a referral-first policy you verified. |
+| `python cli.py job-watchlist` | Openings, known contacts and search links for watched companies. |
+
+Use `python cli.py <command> --help` to see the options for any job command.
+
+To find new referral contacts for job 42:
+
+```powershell
+python cli.py connect-for-job 42
+python cli.py connect-for-job 42 --send
+python cli.py check-replies
+python cli.py review-jobs --job 42
+```
+
+The search uses your saved LinkedIn session and checks engineering headlines
+for the job's company. Sending uses your existing daily connection cap and
+sends invitations without a note. After `check-replies` confirms an acceptance,
+the referral message appears in the review queue for you to send.
+
+### How it interacts with the auto-send flow
+
+Anyone linked to a job draft, or added by hand, is marked
+`outreach_owner = 'jobs'` and skipped by the general queue's automated connect
+and message steps. The job-specific command logs its invites under the job.
+A queued person also moves to status `manual` when claimed for a draft.
+Dismissing an untouched thread hands them back.
+
+The first run of any command adds that column to `state.db` and saves a copy as
+`state.db.pre-jobs.bak`.
+
+### Scheduling
+
+The job sync task lives in the separate `linkedin-scheduler` folder; its README
+covers install (`install_job_sync.ps1`), preview, logs, pause and removal. With
+`pause_rotation_for_new_openings` on, the company rotation skips a slot
+(including its follow-ups) while there are untouched high-fit openings.
