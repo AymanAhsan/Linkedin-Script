@@ -8,6 +8,8 @@ the person's LinkedIn headline, and finally the old search target stored in
 import re
 from urllib.parse import urlencode
 
+import db as legacy_db
+
 from .models import company_key
 from .store import now_iso, transaction
 
@@ -141,6 +143,8 @@ def add_contact(conn, name, profile_url, company, settings, *, title=None, kind=
         raise ValueError("a contact needs a company")
     stamp = now_iso()
     with transaction(conn):
+        if legacy_db.is_blacklisted(conn, profile_url):
+            raise ValueError("that profile is blacklisted and cannot be added")
         row = conn.execute(
             "SELECT id FROM prospects WHERE profile_url = ?", (profile_url,)
         ).fetchone()

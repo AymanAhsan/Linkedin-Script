@@ -6,6 +6,8 @@ Nothing here sends anything. Drafts are text the user copies into LinkedIn.
 
 from datetime import datetime, timedelta
 
+import db as legacy_db
+
 from . import contacts, drafts, resume
 from .models import EVENTS
 from .store import connect, get_job, now_iso, transaction
@@ -117,6 +119,8 @@ REFERRAL_SEARCH_REASON = "LinkedIn referral search"
 
 def referral_invite_candidate(conn, job, person: dict) -> bool:
     """Exclude known relationships, allowing pending results only for retry recovery."""
+    if legacy_db.is_blacklisted(conn, person["profile_url"]):
+        return False
     row = conn.execute(
         "SELECT p.status, p.connection_sent_at, p.connected_at, p.messaged_at, "
         "o.closed_at, jc.reason FROM prospects p "
@@ -178,6 +182,16 @@ def record_referral_invite(conn, job_id, thread_id, settings) -> None:
             "(SELECT prospect_id FROM outreach WHERE id = ?) AND status IN ('queued','manual')",
             (thread_id,),
         )
+
+
+def drop_email_required(conn, thread_id: int) -> None:
+    """Blacklist someone LinkedIn won't let us invite, undoing the staged invite."""
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT prospect_id FROM outreach WHERE id = ?", (thread_id,)
+        ).fetchone()
+        if row:
+            legacy_db.blacklist_prospect(conn, row["prospect_id"])
 
 
 def record_confirmed_job_invites(db_path, prospect_id: int) -> None:

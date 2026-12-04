@@ -166,19 +166,25 @@ async def _connect_for_job(conn, job_id, limit, send, daily_limit, settings) -> 
                 return
 
             sent = 0
+            attempted = False
             for person in results.values():
                 if sent >= target or not remaining_connection_budget(conn, daily_limit):
                     break
                 thread = outreach.stage_referral_invite(conn, job, person, settings)
                 if thread is None:
                     continue
-                if sent:
+                if attempted:
                     await asyncio.sleep(random.uniform(20, 60))
+                attempted = True
                 result = await browser_actions.send_connection_request(
                     page, person["profile_url"], confirm=True,
                 )
                 if result == "unavailable":
                     print(f"No available Connect action for {person['name']}.")
+                    continue
+                if result == "email_required":
+                    outreach.drop_email_required(conn, thread)
+                    print(f"Blacklisted {person['name']}: LinkedIn requires their email to connect.")
                     continue
                 outreach.record_referral_invite(conn, job_id, thread, settings)
                 if result == "sent":
