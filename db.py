@@ -39,6 +39,18 @@ CREATE TABLE IF NOT EXISTS blacklist (
 # Prospects the job workflow drafts outreach for. The user sends those by hand,
 # so every automated selector below has to skip them.
 _NOT_MANUAL = "COALESCE(outreach_owner, '') != 'jobs'"
+# People job-sequence found. The automated flows keep them, and the job workflow
+# leaves them alone until their follow-up message has gone out.
+SEQUENCE_OWNER = "sequence"
+
+
+def keep_automatic(conn, profile_urls):
+    """Mark unowned prospects as belonging to job-sequence. The caller commits."""
+    conn.executemany(
+        "UPDATE prospects SET outreach_owner = ? WHERE outreach_owner IS NULL "
+        "AND rtrim(profile_url, '/') = rtrim(?, '/') COLLATE NOCASE",
+        [(SEQUENCE_OWNER, url) for url in profile_urls],
+    )
 
 
 def _ensure_owner_column(conn, path):

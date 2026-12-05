@@ -173,6 +173,48 @@ Put `"*"` (or `["*"]`) in any `filters` field to leave that category unfiltered:
 Two defaults worth checking: `locations` is empty, so roles abroad come through,
 and `max_age_days` is 45, which drops many roles that are older but still listed.
 
+### Search LinkedIn Jobs directly
+
+Run `python cli.py login` once to save a LinkedIn session, then run
+`python cli.py sync-jobs --source linkedin`. This searches LinkedIn Jobs using
+the employment types, title keywords, locations, workplace types and posting age
+from `jobs_config.json`. It reads up to ten distinct listings per search and applies
+the full local job filters before adding openings to the review queue. Use
+`--dry-run` to preview matches without writing to the job database. Gmail is
+unnecessary for this source.
+
+Run `python cli.py view-jobs` for job IDs, then `python cli.py connect-for-job ID --limit 5`
+to preview people at a matching employer: engineers in a similar role, alternating
+with recruiters. Add `--send` to invite them within the daily cap. In Outreach Desk, enter `linkedin` in
+the **Source name or kind** field on **Jobs → Sync job sources**.
+
+### Full workflow: jobs, then people
+
+`python cli.py job-sequence` runs the whole loop in one go:
+
+1. Search LinkedIn Jobs using `jobs_config.json`.
+2. For up to five employers with open jobs (`--companies N` to change), run the
+   same people search `daily-sequence` runs, using that employer and the job's role
+   type, and add the results to the connection queue.
+3. Send connection requests, check accepted ones and send due follow-ups, exactly
+   as `daily-sequence` does, within the caps in `config.json`.
+
+**It sends invites and messages without asking.** Preview the people searches for
+jobs already stored with `python cli.py job-sequence --dry-run`.
+
+- Later runs search the employers searched least recently. Employers listed as
+  stealth or confidential are skipped.
+- The queue is oldest first, so people already waiting are invited before the new ones.
+- Like `daily-sequence`, the search matches keywords. It does not verify that a
+  result works there, and each search returns at most `find_users` people.
+- People it finds stay in the automatic flow: later job syncs don't claim them or
+  draft for them until their follow-up has been sent. Running `add-contact`,
+  `confirm-contact` or `connect-for-job` on one of them moves them to the job
+  workflow, where you send by hand.
+- If the job search fails or LinkedIn shows a checkpoint, the run stops.
+
+For employer-checked contacts tied to one job, use `connect-for-job` instead.
+
 ### Gmail job alerts
 
 Gmail syncing is optional and disabled by default. If you want to import LinkedIn
@@ -218,8 +260,9 @@ own clients. [Google's restricted scope verification guide](https://developers.g
 |---|---|
 | `python cli.py sync-jobs [--dry-run] [--source NAME]` | Fetch, filter, dedupe, draft, queue follow-ups, notify. |
 | `python cli.py add-job URL [--title --company --description-file --deadline --force]` | Paste a posting. Greenhouse and Lever board URLs fill themselves in; others need `--title` and `--company`. |
+| `python cli.py job-sequence [--companies N] [--dry-run]` | Search jobs, queue people at those employers, then connect, check replies and message. |
 | `python cli.py view-jobs [--status STATUS]` | List jobs. |
-| `python cli.py connect-for-job JOB_ID [--limit N] [--send]` | Search for unconnected engineers at the job's company. Preview one candidate by default or pass `--send` to send and log invites. |
+| `python cli.py connect-for-job JOB_ID [--limit N] [--send]` | Search for unconnected engineers and recruiters at the job's company. Preview one candidate by default or pass `--send` to send and log invites. |
 | `python cli.py review-jobs [--job ID] [--no-interactive]` | One pass through the queue: copy, open, edit, log the send, dismiss. |
 | `python cli.py edit-draft DRAFT_ID [--text TEXT]` | Change a draft. |
 | `python cli.py draft-job JOB_ID [--force-new]` | Redraft; `--force-new` overrides the existing-conversation block. |

@@ -139,7 +139,8 @@ def referral_invite_candidate(conn, job, person: dict) -> bool:
     return not pending or row["reason"] == REFERRAL_SEARCH_REASON
 
 
-def stage_referral_invite(conn, job, person: dict, settings: dict) -> int | None:
+def stage_referral_invite(conn, job, person: dict, settings: dict,
+                          role: str = "primary") -> int | None:
     """Persist the contact and draft before sending so a retry can recover a pending invite."""
     stamp = now_iso()
     with transaction(conn):
@@ -163,9 +164,9 @@ def stage_referral_invite(conn, job, person: dict, settings: dict) -> int | None
         contacts.refresh_facts(conn, settings)
         thread_id = ensure_outreach(conn, prospect_id, job["company_key"], stamp)
         conn.execute(
-            "INSERT INTO job_contacts (job_id, outreach_id, role, reason) VALUES (?,?,'primary',?) "
+            "INSERT INTO job_contacts (job_id, outreach_id, role, reason) VALUES (?,?,?,?) "
             "ON CONFLICT(job_id, outreach_id) DO UPDATE SET reason = excluded.reason",
-            (job["id"], thread_id, REFERRAL_SEARCH_REASON),
+            (job["id"], thread_id, role, REFERRAL_SEARCH_REASON),
         )
         if not _open_first_touch(conn, thread_id):
             _insert_draft(conn, thread_id, job, "connection_note", settings, stamp,
@@ -325,7 +326,7 @@ def _sole_thread(conn, job_id) -> int:
 
 
 def _promote_note(conn, thread_id, settings, stamp) -> None:
-    """Accepted: replace the open connection note with a referral request."""
+    """Accepted: replace the open connection note with the first message."""
     note = conn.execute(
         "SELECT id, job_id FROM drafts WHERE outreach_id = ? AND kind = 'connection_note' "
         "AND status = 'open'", (thread_id,),
@@ -334,12 +335,17 @@ def _promote_note(conn, thread_id, settings, stamp) -> None:
         return
     conn.execute("UPDATE drafts SET status = 'cancelled' WHERE id = ?", (note["id"],))
     job = get_job(conn, note["job_id"])
+    recruiter = conn.execute(
+        "SELECT 1 FROM job_contacts WHERE job_id = ? AND outreach_id = ? AND role = 'recruiter'",
+        (note["job_id"], thread_id),
+    ).fetchone()
     sentence = resume.project_sentence(
         resume.load_resume(settings, job["role_family"]),
         settings.get("projects", {}).get(job["role_family"] or "general"),
         job["role_family"],
     )
-    _insert_draft(conn, thread_id, job, "referral_request", settings, stamp,
+    _insert_draft(conn, thread_id, job,
+                  "recruiter_message" if recruiter else "referral_request", settings, stamp,
                   _contact_for(conn, thread_id), sentence)
 
 

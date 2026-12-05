@@ -6,6 +6,17 @@ from typing import Protocol
 
 from ..models import JobPosting
 
+_LINKEDIN_JOB_URL = re.compile(
+    r"https?://(?:[a-z0-9-]+\.)?linkedin\.com/(?:comm/)?jobs/view/(?:[^/?#\s]*?-)?(\d{6,})",
+    re.IGNORECASE,
+)
+
+
+def linkedin_job_id(text: str) -> str | None:
+    match = _LINKEDIN_JOB_URL.search(text or "")
+    return match[1] if match else None
+
+
 _MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,

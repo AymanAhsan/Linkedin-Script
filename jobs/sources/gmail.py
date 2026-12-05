@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from ..models import JobPosting
+from .base import linkedin_job_id
 from .greenhouse import DEFAULT_TIMEOUT, USER_AGENT, SourceError, send
 
 SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -36,10 +37,6 @@ class GmailAuthError(SourceError):
 
 # ---------------------------------------------------------------- parsing
 
-_JOB_LINK = re.compile(
-    r"https?://(?:[a-z0-9-]+\.)?linkedin\.com/(?:comm/)?jobs/view/(?:[^/?#\s]*?-)?(\d{6,})",
-    re.IGNORECASE,
-)
 _SEPARATOR = re.compile(r"^[\s\-_=*~–—]{5,}$")
 _NOISE = re.compile(
     r"^(view job|apply( now| with resume)?|see all jobs|easy apply|actively (recruiting|hiring)|"
@@ -48,11 +45,6 @@ _NOISE = re.compile(
     r"learn why we included this.*|your job alert.*|jobs? (similar|recommended).*)$",
     re.IGNORECASE,
 )
-
-
-def linkedin_job_id(text: str) -> str | None:
-    match = _JOB_LINK.search(text or "")
-    return match[1] if match else None
 
 
 def _is_linkedin_sender(message) -> bool:

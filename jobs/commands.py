@@ -41,7 +41,7 @@ def register(sub) -> None:
     p = add("sync-jobs", "fetch job sources, filter, draft outreach and notify")
     p.add_argument("--dry-run", action="store_true",
                    help="work on an in-memory copy; write and send nothing")
-    p.add_argument("--source", help="only this source name or kind (e.g. greenhouse)")
+    p.add_argument("--source", help="only this source name or kind (e.g. greenhouse or linkedin)")
     p.add_argument("--eml-dir", help="read saved LinkedIn alert .eml files from this folder")
 
     p = add("add-job", "add one posting by URL")
@@ -109,9 +109,15 @@ def register(sub) -> None:
 
 # --- handlers ---------------------------------------------------------------
 
-def _sync(args, settings, out, send=None, **_):
+def _sync(args, settings, out, send=None, linkedin_source=None, **_):
+    sources = None
+    if args.source and args.source.casefold() == "linkedin" and linkedin_source:
+        if args.eml_dir:
+            raise ValueError("Choose either --source linkedin or --eml-dir.")
+        sources = [linkedin_source(settings)]
     result = sync.run_sync(
-        settings, args.db, dry_run=args.dry_run, only=args.source, eml_dir=args.eml_dir,
+        settings, args.db, sources=sources, dry_run=args.dry_run,
+        only=args.source, eml_dir=args.eml_dir,
         send=send, out=out,
     )
     if result["status"] == "skipped":
@@ -123,6 +129,9 @@ def _sync(args, settings, out, send=None, **_):
         f"notification(s).")
     for name in result["skipped_sources"]:
         out(f"({name} skipped in a dry run)")
+    if result["new_jobs"] and not result["dry_run"]:
+        out("Find people at those companies: run view-jobs for the job IDs, then "
+            "connect-for-job ID --limit 4")
     failed = [s for s in result["sources"] if not s["ok"]]
     return 1 if failed or result["notify_failed"] else 0
 

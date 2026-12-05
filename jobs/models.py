@@ -1,7 +1,7 @@
 """Shared types for the job discovery and referral workflow.
 
-Nothing in the jobs package may import browser_actions or Playwright: this
-workflow never drives LinkedIn. Sending is always done by hand.
+The jobs package does not import browser_actions or Playwright. The CLI
+provides browser-backed sources to the sync pipeline.
 """
 
 import re
@@ -33,7 +33,7 @@ ELIGIBILITY = ("eligible", "unclear", "ineligible")
 class JobPosting:
     """One posting as a source reported it. Sources produce these and nothing else."""
 
-    source: str                      # "greenhouse" | "lever" | "gmail" | "manual"
+    source: str                      # "greenhouse" | "lever" | "linkedin" | "gmail" | "manual"
     company: str
     title: str
     url: str
