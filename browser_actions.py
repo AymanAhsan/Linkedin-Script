@@ -31,6 +31,8 @@ from db import (
     mark_connection_sent,
     mark_email_required,
     mark_messaged,
+    mark_not_connected_pending,
+    mark_not_connected_requeue,
     profile_key,
     select_first_degree_targets,
 )
@@ -950,6 +952,43 @@ async def _open_message_thread(page):
     return None
 
 
+async def _not_first_degree_state(page):
+    """On a loaded profile, report whether the viewer is NOT 1st-degree connected.
+
+    Returns "pending" (invite outstanding), "not_connected" (inline Connect
+    offered) or None (looks connected, or undeterminable). Read-only: never
+    opens the More menu. Message can hydrate before Pending, so after Message
+    shows we give Pending/Connect one more short chance before concluding.
+    """
+    top_card = page.locator(_PROFILE_TOP_CARD).first
+    controls = _profile_connection_controls(page)
+    pending = _pending_connection_control(controls)
+    inline = controls.filter(has_text=re.compile(r"^\s*Connect\s*$")).or_(
+        controls.and_(top_card.locator(
+            '[componentkey^="ConnectButton"][componentkey$="_connect"], '
+            '[aria-label^="Invite "][aria-label$=" to connect"]'
+        ))
+    )
+    message = controls.filter(has_text=re.compile(r"^\s*Message\s*$"))
+    relationship = pending.or_(inline)
+
+    try:
+        await relationship.or_(message).first.wait_for(state="visible", timeout=10000)
+    except PlaywrightTimeoutError:
+        return None
+    if not await relationship.count():
+        try:
+            await relationship.first.wait_for(state="visible", timeout=2000)
+        except PlaywrightTimeoutError:
+            return None
+
+    if await pending.count():
+        return "pending"
+    if await inline.count():
+        return "not_connected"
+    return None
+
+
 async def message_users(page, users: list[dict], message_template: str) -> None:
     """Send the one personalized follow-up message to each connected user.
 
@@ -967,6 +1006,18 @@ async def message_users(page, users: list[dict], message_template: str) -> None:
 
         if _is_checkpoint(page.url):
             raise CheckpointError(f"Checkpoint hit while loading {profile_url}.")
+
+        # Stored status can be stale (old rows marked connected at invite
+        # time). Trust the live profile: never message a non-connection.
+        not_connected = await _not_first_degree_state(page)
+        if not_connected == "pending":
+            print(f"Skipping {profile_url}: invite still pending, not connected")
+            mark_not_connected_pending(user["id"])
+            continue
+        if not_connected == "not_connected":
+            print(f"Skipping {profile_url}: not connected (Connect offered); requeued")
+            mark_not_connected_requeue(user["id"])
+            continue
 
         company = await _current_company(page)
         first_name = user["name"].split()[0]
