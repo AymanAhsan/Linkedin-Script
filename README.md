@@ -301,7 +301,7 @@ The first run of any command adds that column to `state.db` and saves a copy as
 
 ### Scheduling
 
-The job sync task lives in the separate `linkedin-scheduler` folder; its README
-covers install (`install_job_sync.ps1`), preview, logs, pause and removal. With
-`pause_rotation_for_new_openings` on, the company rotation skips a slot
-(including its follow-ups) while there are untouched high-fit openings.
+The two Windows scheduled tasks, `LinkedIn Company Rotation - Slot 1` and
+`Slot 2`, now run `python cli.py job-sequence` from this folder instead of the
+old `linkedin-scheduler\run_daily.py` rotation. Their daily triggers are
+unchanged. Disable or remove them in Task Scheduler to stop the automation.
