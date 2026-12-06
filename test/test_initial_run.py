@@ -84,6 +84,42 @@ async def _scrape(url, *args):
             await browser.close()
 
 
+def test_linkedin_jobs_reads_visible_cards_with_ids_or_selection_links(tmp_path):
+    html = tmp_path / "jobs.html"
+    html.write_text("""
+        <main>
+          <div data-job-id="999999" hidden><strong>Hidden template</strong></div>
+          <div data-occludable-job-id="123456">
+            <strong>Backend Engineer Intern</strong>
+            <span class="job-card-container__primary-description">Example Co</span>
+            <time datetime="2026-12-04">Today</time>
+          </div>
+          <div role="listitem">
+            <a href="https://www.linkedin.com/jobs/search/?currentJobId=234567">
+              Applied AI Engineer
+            </a>
+            <a href="https://www.linkedin.com/company/another-example/">Another Example</a>
+          </div>
+        </main>
+    """, encoding="utf-8")
+
+    async def check():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome", headless=True, timeout=10000)
+            try:
+                page = await browser.new_page()
+                return await browser_actions._job_search_cards(page, html.as_uri())
+            finally:
+                await browser.close()
+
+    rows = asyncio.run(check())
+    assert [(row["id"], row["title"], row["company"]) for row in rows] == [
+        ("123456", "Backend Engineer Intern", "Example Co"),
+        ("234567", "Applied AI Engineer", "Another Example"),
+    ]
+    assert rows[0]["posted_at"] == "2026-12-04"
+
+
 def test_initial_run_queues_everyone(search_url, db_path):
     users = asyncio.run(_scrape(search_url, db_path))
     assert len(users) == len(PEOPLE)

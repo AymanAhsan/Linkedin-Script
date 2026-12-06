@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -25,7 +26,7 @@ import db as legacy_db
 from jobs import commands, contacts, notify, priority, review, store, sync
 from jobs import settings as job_settings
 from jobs.models import JobPosting
-from jobs.outreach import record_outcome
+from jobs.outreach import record_outcome, record_referral_invite, stage_referral_invite
 from jobs.settings import load_settings
 from jobs.sources.gmail import EmlDirSource
 from jobs.sources.greenhouse import SourceError
@@ -77,6 +78,83 @@ def settings(tmp_path):
 @pytest.fixture
 def db(tmp_path):
     return tmp_path / "jobs.db"
+
+
+def test_linkedin_sync_uses_job_config_and_skips_gmail(tmp_path, db):
+    from browser_actions import linkedin_job_search_urls
+
+    config = tmp_path / "jobs_config.json"
+    config.write_text(json.dumps({
+        "filters": {
+            "employment_types": ["internship"], "title_include": ["Backend"],
+            "locations": ["New York"], "workplace": ["hybrid"], "max_age_days": 7,
+        },
+        "sources": {"gmail": {"enabled": True}},
+        "notify": {"enabled": False},
+    }), encoding="utf-8")
+
+    def linkedin_source(settings):
+        url, = linkedin_job_search_urls(settings["filters"])
+        assert parse_qs(urlsplit(url).query) == {
+            "keywords": ['("Backend") AND "intern"'], "location": ["New York"],
+            "f_WT": ["3"], "f_TPR": ["r604800"], "sortBy": ["DD"],
+        }
+        postings = [JobPosting(
+            source="linkedin", company="Zenwork", title=title,
+            url=f"https://www.linkedin.com/jobs/view/{job_id}",
+            location="New York, NY", workplace_type="hybrid", description=DESC,
+        ) for job_id, title in ((123456, "Backend Engineer Intern"), (123457, "Frontend Engineer Intern"))]
+        return SimpleNamespace(name="linkedin", fetch=lambda: postings)
+
+    output = []
+    argv = ["sync-jobs", "--source", "linkedin", "--config", str(config), "--db", str(db)]
+    assert commands.main([*argv, "--dry-run"], out=output.append, linkedin_source=linkedin_source) == 0
+    assert not db.exists()
+    assert any("would add job" in line and "Backend Engineer Intern" in line for line in output)
+    assert not any("gmail" in line or "Frontend Engineer Intern" in line for line in output)
+    assert commands.main(argv, out=output.append, linkedin_source=linkedin_source) == 0
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT source, company, status FROM jobs ORDER BY id").fetchall() == [
+            ("linkedin", "Zenwork", "new"), ("linkedin", "Zenwork", "rejected"),
+        ]
+
+
+def test_linkedin_sync_keeps_jobs_if_another_search_layout_is_unreadable(monkeypatch, db):
+    import browser_actions
+
+    @asynccontextmanager
+    async def fake_playwright():
+        yield None
+
+    async def noop(*args):
+        pass
+
+    async def launch(_):
+        return SimpleNamespace(close=noop), SimpleNamespace(new_page=noop)
+
+    async def search(_, url):
+        if "intern" in url:
+            return [{
+                "id": "123456", "title": "Backend Engineer Intern", "company": "",
+                "location": "New York", "posted_at": None,
+            }]
+        raise browser_actions.JobResultsLayoutError("unknown card layout")
+
+    async def detail(_, selector):
+        return "Zenwork" if selector == browser_actions._DETAIL_COMPANY else DESC
+
+    monkeypatch.setattr(browser_actions, "async_playwright", fake_playwright)
+    monkeypatch.setattr(browser_actions, "launch", launch)
+    monkeypatch.setattr(browser_actions, "_job_search_cards", search)
+    monkeypatch.setattr(browser_actions, "_open_jobs_page", noop)
+    monkeypatch.setattr(browser_actions, "_assert_jobs_session", noop)
+    monkeypatch.setattr(browser_actions, "_job_detail_text", detail)
+    monkeypatch.setattr(browser_actions.random, "uniform", lambda *_: 0)
+
+    argv = ["sync-jobs", "--source", "linkedin", "--db", str(db)]
+    assert commands.main(argv, send=lambda *_: None, linkedin_source=browser_actions.LinkedInJobsSource) == 0
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT company, status FROM jobs").fetchall() == [("Zenwork", "new")]
 
 
 def test_connect_for_job_previews_sends_and_prepares_referral(db, settings, monkeypatch):
@@ -187,7 +265,8 @@ def test_connect_for_job_drops_email_required_contact(db, settings, monkeypatch)
     monkeypatch.setattr(browser_actions, "send_connection_request", invite)
     try:
         asyncio.run(cli._connect_for_job(conn, job_id, 2, True, 2, settings))
-        assert len(tried) == 2 and len(pauses) == 1
+        assert len(tried) == 2
+        assert len([seconds for seconds in pauses if seconds >= 20]) == 1  # between invites
         statuses = {row["name"]: row["status"]
                     for row in conn.execute("SELECT name, status FROM prospects")}
         assert statuses == {"frank": "connection_sent"}
@@ -206,6 +285,102 @@ def test_connect_for_job_drops_email_required_contact(db, settings, monkeypatch)
                                  "Acme", settings)
     finally:
         conn.close()
+
+
+def test_connect_for_job_mixes_similar_engineers_and_recruiters(db, settings, monkeypatch):
+    import browser_actions
+    import cli
+
+    conn = store.connect(db)
+    job_id, _ = store.upsert_job(
+        conn, JobPosting("manual", "Acme", "Backend Intern", "https://example.test/job/1")
+    )
+    conn.execute("UPDATE jobs SET role_family = 'backend', level = 'internship'")
+    conn.commit()
+    searched = []
+
+    def person(name, headline):
+        return dict(name=name, headline=headline, degree="2nd", connect_state="connect",
+                    profile_url=f"https://www.linkedin.com/in/{name}/")
+
+    async def search(page, url):
+        searched.append(parse_qs(urlsplit(url).query)["keywords"][0])
+        if "recruiter" in url:
+            return [person("rita", "University Recruiter | Hiring engineers at Acme"),
+                    person("omar", "Recruiter at Other")]
+        return [person("gail", "Software Engineer at Acme"),
+                person("hank", "Backend Engineer at Acme")]
+
+    async def noop(*args):
+        pass
+
+    monkeypatch.setattr(browser_actions, "search_people", search)
+    monkeypatch.setattr(cli.asyncio, "sleep", noop)
+    try:
+        job = store.get_job(conn, job_id)
+        found = asyncio.run(cli._find_referral_candidates(None, conn, job, 3, settings))
+        assert [(kind, p["name"]) for kind, p in found] == [
+            ("engineer", "hank"), ("recruiter", "rita"), ("engineer", "gail"),
+        ]
+        assert searched[0] == '"Acme" backend engineer'
+        assert searched[-1] == '"Acme" university recruiter'
+
+        thread = stage_referral_invite(conn, job, found[1][1], settings, role="recruiter")
+        record_referral_invite(conn, job_id, thread, settings)
+        record_outcome(conn, "accepted", settings, job_id=job_id, outreach_id=thread)
+        assert [row["kind"] for row in conn.execute(
+            "SELECT kind FROM drafts WHERE status = 'open'")] == ["recruiter_message"]
+    finally:
+        conn.close()
+
+
+def test_connect_for_job_prints_search_links_when_nobody_is_found(db, settings, monkeypatch, capsys):
+    import browser_actions
+    import cli
+
+    conn = store.connect(db)
+    job_id, _ = store.upsert_job(
+        conn, JobPosting("manual", "Acme", "Backend Intern", "https://example.test/job/1")
+    )
+
+    @asynccontextmanager
+    async def playwright():
+        yield object()
+
+    async def noop(*args):
+        pass
+
+    async def launch(_):
+        return SimpleNamespace(close=noop), SimpleNamespace(new_page=noop)
+
+    async def search(page, url):
+        return []
+
+    monkeypatch.setattr(cli, "async_playwright", playwright)
+    monkeypatch.setattr(cli.asyncio, "sleep", noop)
+    monkeypatch.setattr(browser_actions, "launch", launch)
+    monkeypatch.setattr(browser_actions, "assert_logged_in", noop)
+    monkeypatch.setattr(browser_actions, "search_people", search)
+    try:
+        asyncio.run(cli._connect_for_job(conn, job_id, 4, False, 5, settings))
+    finally:
+        conn.close()
+    output = capsys.readouterr().out
+    assert "Nobody new to invite was found at Acme" in output
+    assert "Recruiters at Acme: https://www.linkedin.com/search/results/people/" in output
+
+
+@pytest.mark.parametrize("page_title, expected", [
+    ("Software Engineering Intern - Full Stack | Intuit | LinkedIn",
+     ("Software Engineering Intern - Full Stack", "Intuit")),
+    ("(3) Intern | Backend | Acme | LinkedIn", ("Intern | Backend", "Acme")),
+    ("Jobs | LinkedIn", ("", "")),
+    ("LinkedIn", ("", "")),
+])
+def test_split_job_page_title(page_title, expected):
+    from browser_actions import split_job_page_title
+
+    assert split_job_page_title(page_title) == expected
 
 
 class Fake:

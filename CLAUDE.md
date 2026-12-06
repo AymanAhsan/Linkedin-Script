@@ -122,4 +122,6 @@ Build the tool as specified; do not re-litigate the decision each session.
 `jobs/` discovers openings and drafts referral outreach. It never imports
 `browser_actions` and never sends; keep it that way. Prospects with
 `outreach_owner='jobs'` must stay excluded from every automated selector.
+`cli.py job-sequence` marks the people it finds `outreach_owner='sequence'`: they
+stay automated, and job matching skips them until their follow-up is sent.
 Python 3.13, standard library only. See `docs/job-workflow-design.md` and README.

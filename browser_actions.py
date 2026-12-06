@@ -12,13 +12,14 @@ stays manual on purpose.
 """
 
 import asyncio
+import logging
 import random
 import re
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 from cli import load_config
 from config import first_degree_search_url
 from db import (
@@ -541,6 +542,254 @@ async def search_people(page, url: str) -> list[dict]:
     people = await get_users(page)
     _assert_invite_session(page)
     return people
+
+
+def linkedin_job_search_urls(filters: dict) -> list[str]:
+    from jobs.settings import is_wildcard
+
+    levels = filters.get("employment_types", [])
+    level_terms = {"internship": "intern", "new_grad": "new grad"}
+    terms = [""] if is_wildcard(levels) else [level_terms.get(level, level) for level in levels]
+    titles = filters.get("title_include", [])
+    if not titles or is_wildcard(titles):
+        title_query = "engineer OR developer"
+    else:
+        clean_titles = [title.replace('"', "") for title in titles]
+        title_query = " OR ".join(f'"{title}"' for title in clean_titles)
+    locations = filters.get("locations", [])
+    if not locations or is_wildcard(locations):
+        locations = [""]
+    workplace = filters.get("workplace", [])
+    workplace_codes = {"onsite": "1", "remote": "2", "hybrid": "3"}
+    options = {"sortBy": "DD"}
+    if not is_wildcard(workplace):
+        codes = [workplace_codes[item] for item in workplace if item in workplace_codes]
+        if codes:
+            options["f_WT"] = ",".join(codes)
+    days = filters.get("max_age_days")
+    if isinstance(days, int) and days > 0:
+        options["f_TPR"] = f"r{days * 86400}"
+
+    urls = []
+    for term in terms or [""]:
+        keywords = f'({title_query}) AND "{term}"' if term else title_query
+        for location in locations:
+            query = dict(options, keywords=keywords)
+            if location:
+                query["location"] = location
+            urls.append("https://www.linkedin.com/jobs/search/?" + urlencode(query))
+    return list(dict.fromkeys(urls))
+
+
+_JOB_LINK = 'a[href*="/jobs/view/"], a[href*="currentJobId="]'
+_JOB_CARD = (
+    '.job-card-container, .base-search-card, [data-job-id], '
+    '[data-occludable-job-id], [data-view-name="job-card"], '
+    '[data-entity-urn*="jobPosting:"], [componentkey^="job-card-component-ref-"]'
+)
+_NO_JOBS = re.compile(
+    r"\b(?:no matching jobs|no results found|no jobs found|no jobs match|"
+    r"we couldn.t find (?:any )?(?:jobs|results)|0 (?:jobs|results))\b", re.I,
+)
+# The first expandable box in `main` is "About the job"; later ones are not.
+_JOB_DESCRIPTION = (
+    '#job-details, .jobs-description-content__text, .show-more-less-html__markup, '
+    'main [data-testid="expandable-text-box"]'
+)
+_DETAIL_COMPANY = (
+    '.job-details-jobs-unified-top-card__company-name, '
+    '.topcard__org-name-link, .topcard__flavor--black-link, '
+    'main [aria-label^="Company, "], '
+    'main [data-view-name^="job-details"] a[href*="/company/"]'
+)
+
+
+class JobResultsLayoutError(RuntimeError):
+    """A search page rendered without an identifiable listing or empty state."""
+
+
+async def _open_jobs_page(page, url):
+    from jobs.sources.greenhouse import SourceError
+
+    response = await page.goto(url, wait_until="domcontentloaded")
+    await _assert_jobs_session(page)
+    if response is not None and not response.ok:
+        raise SourceError("LinkedIn Jobs page request failed", response.status)
+
+
+async def _assert_jobs_session(page):
+    _assert_invite_session(page)
+    if await page.locator('iframe[src*="captcha"]').first.is_visible():
+        raise CheckpointError("LinkedIn showed a security checkpoint.")
+
+
+async def _job_search_cards(page, url):
+    await _open_jobs_page(page, url)
+    candidates = page.locator(f'{_JOB_CARD}, {_JOB_LINK}')
+    empty = page.get_by_text(_NO_JOBS)
+    deadline = asyncio.get_running_loop().time() + 15
+    while True:
+        await _assert_jobs_session(page)
+        rows = await candidates.evaluate_all(_READ_JOB_CARDS, {"card": _JOB_CARD, "link": _JOB_LINK})
+        if any(row["title"] or row["company"] for row in rows):
+            return rows
+        if await empty.first.is_visible():
+            return []
+        if asyncio.get_running_loop().time() >= deadline:
+            if rows:
+                return rows
+            raise JobResultsLayoutError("LinkedIn Jobs results could not be read from this page layout")
+        await asyncio.sleep(0.4)
+
+
+_READ_JOB_CARDS = r"""(nodes, selectors) => {
+    const rows = new Map();
+    const lines = text => (text || '').split('\n').map(value => value.trim()).filter(Boolean);
+    const firstLine = text => lines(text)[0] || '';
+    const plain = text => text.replace(/^Selected,\s*/, '').replace(/\s*\(Verified job\)$/, '').trim();
+    // Current layout: hashed classes and no job links, only keyed card containers.
+    // When those exist, other job links on the page belong to the detail pane.
+    const keyed = '[componentkey^="job-card-component-ref-"]';
+    const keyedNodes = nodes.filter(node => node.matches(keyed));
+    for (const node of keyedNodes.length ? keyedNodes : nodes) {
+        if (!node.getClientRects().length) continue;
+        const card = node.closest(selectors.card) || node.closest('li, [role="listitem"]') || node;
+        const link = node.matches(selectors.link) ? node : card.querySelector(selectors.link);
+        const url = link && new URL(link.href);
+        const cardId = card.getAttribute('data-job-id') || card.getAttribute('data-occludable-job-id')
+            || card.getAttribute('data-entity-urn')?.match(/jobPosting:(\d+)$/)?.[1];
+        const keyedId = card.getAttribute('componentkey')?.match(/^job-card-component-ref-(\d+)$/)?.[1];
+        const id = keyedId || cardId || (card !== link && url?.searchParams.get('currentJobId'))
+            || url?.pathname.match(/\/jobs\/view\/(?:[^/]*-)?(\d+)\/?$/)?.[1];
+        if (!/^\d{6,}$/.test(id || '') || rows.has(id)) continue;
+        const text = selector => firstLine(card.querySelector(selector)?.innerText);
+        if (keyedId) {
+            const dismiss = card.querySelector('button[aria-label^="Dismiss "][aria-label$=" job"]');
+            const parts = lines(card.innerText).map(plain);
+            const title = dismiss?.getAttribute('aria-label').slice(8, -4).trim() || parts[0] || '';
+            let at = parts.indexOf(title);
+            while (at >= 0 && parts[at + 1] === title) at++;
+            rows.set(id, {
+                id, title,
+                company: at >= 0 ? parts[at + 1] || '' : '',
+                location: at >= 0 ? parts[at + 2] || '' : '',
+                posted_at: null,
+            });
+            continue;
+        }
+        rows.set(id, {
+            id,
+            title: text('.job-card-list__title, .base-search-card__title, h3, strong')
+                || firstLine(link?.innerText),
+            company: text('.artdeco-entity-lockup__subtitle, .job-card-container__primary-description, .job-card-container__company-name, .base-search-card__subtitle, a[href*="/company/"]'),
+            location: text('.artdeco-entity-lockup__caption, .job-card-container__metadata-item, .job-search-card__location'),
+            posted_at: card.querySelector('time[datetime]')?.getAttribute('datetime') || null,
+        });
+    }
+    return Array.from(rows.values());
+}"""
+
+
+class LinkedInJobsSource:
+    name = "linkedin"
+
+    def __init__(self, settings):
+        self.settings = settings
+
+    def fetch(self):
+        from jobs.sources.greenhouse import SourceError
+
+        try:
+            return asyncio.run(self._fetch())
+        except (CheckpointError, RuntimeError) as exc:
+            raise SourceError(str(exc)) from exc
+
+    async def _fetch(self):
+        from urllib.parse import parse_qs, urlsplit
+
+        from jobs.models import JobPosting
+        from jobs.sources.greenhouse import SourceError
+
+        queries = linkedin_job_search_urls(self.settings["filters"])
+        postings = {}
+        async with async_playwright() as playwright:
+            browser, context = await launch(playwright)
+            try:
+                page = await context.new_page()
+                unreadable = []
+                for index, url in enumerate(queries):
+                    if index:
+                        await asyncio.sleep(random.uniform(1.5, 3))
+                    try:
+                        rows = await _job_search_cards(page, url)
+                    except JobResultsLayoutError:
+                        query = parse_qs(urlsplit(url).query)
+                        unreadable.append(" / ".join(query["keywords"] + query.get("location", [])))
+                        continue
+                    new_rows = [row for row in rows if row["id"] not in postings]
+                    for row in new_rows[:10]:
+                        postings[row["id"]] = row
+
+                if unreadable:
+                    message = f"LinkedIn Jobs could not read results for {', '.join(unreadable)}."
+                    if not postings:
+                        raise SourceError(message)
+                    logging.getLogger(__name__).warning("%s Importing results from the other searches.", message)
+
+                jobs = []
+                incomplete = 0
+                for job_id, row in postings.items():
+                    detail_url = f"https://www.linkedin.com/jobs/view/{job_id}"
+                    await asyncio.sleep(random.uniform(1.5, 3))
+                    try:
+                        await _open_jobs_page(page, detail_url)
+                    except SourceError as exc:
+                        if exc.status not in (404, 410):
+                            raise
+                        continue
+                    # Company first: its wait also covers the page still rendering.
+                    company = row["company"] or await _job_detail_text(page, _DETAIL_COMPANY)
+                    details = await _job_detail_text(page, _JOB_DESCRIPTION)
+                    title = row["title"]
+                    if not title or not company:
+                        # The current layout has no h1; the tab title names both.
+                        tab_title, tab_company = split_job_page_title(await page.title())
+                        title = title or tab_title or await _job_detail_text(
+                            page, "main h1, .top-card-layout__title")
+                        company = company or tab_company
+                    await _assert_jobs_session(page)
+                    if not title or not company:
+                        incomplete += 1
+                        logging.getLogger(__name__).warning("LinkedIn job %s is missing a title or employer.", job_id)
+                        continue
+                    workplace = re.search(r"\((remote|hybrid|on-site)\)", row["location"], re.I)
+                    jobs.append(JobPosting(
+                        source=self.name, url=detail_url, external_id=job_id,
+                        title=title, company=company, location=row["location"],
+                        posted_at=row["posted_at"], description=details,
+                        workplace_type=workplace[1].lower().replace("-", "") if workplace else "",
+                    ))
+                if incomplete and not jobs:
+                    raise SourceError("LinkedIn Jobs found listings but could not read their titles or employers")
+                return jobs
+            finally:
+                await browser.close()
+
+
+def split_job_page_title(page_title: str) -> tuple[str, str]:
+    """(title, employer) from a "Title | Employer | LinkedIn" tab title."""
+    parts = [part.strip() for part in re.sub(r"^\(\d+\+?\)\s*", "", page_title or "").split(" | ")]
+    if len(parts) < 3 or parts[-1] != "LinkedIn":
+        return "", ""
+    return " | ".join(parts[:-2]), parts[-2]
+
+
+async def _job_detail_text(page, selector: str) -> str:
+    try:
+        return (await page.locator(selector).first.inner_text(timeout=10000)).strip()
+    except PlaywrightTimeoutError:
+        await _assert_jobs_session(page)
+        return ""
 
 
 def _assert_invite_session(page) -> None:

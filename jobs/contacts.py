@@ -71,18 +71,28 @@ def _kind(headline: str) -> str | None:
     return None
 
 
-def matches_referral_search(person: dict, job, settings: dict) -> bool:
-    """Require a non-first-degree engineering result with current-employer evidence."""
+def referral_kind(person: dict, job, settings: dict) -> str | None:
+    """'engineer' or 'recruiter' for a non-first-degree result who works there now."""
     if not person.get("name") or person.get("degree") not in ("2nd", "3rd", "3rd+"):
-        return False
-    headline = person.get("headline", "")
+        return None
     aliases = settings.get("company_aliases")
-    return any(
-        _kind(segment) == "engineer"
-        and any(company_key(name, aliases) == job["company_key"]
-                for name in headline_employers(segment))
-        for segment in _SEGMENT_SPLIT.split(headline)
-    )
+    segments = _SEGMENT_SPLIT.split(person.get("headline", ""))
+    for segment in segments:
+        if not any(company_key(name, aliases) == job["company_key"]
+                   for name in headline_employers(segment)):
+            continue
+        # 'Technical Recruiter | Hiring engineers at Acme' is a recruiter.
+        if _kind(segments[0]) == "recruiter":
+            return "recruiter"
+        if _kind(segment):
+            return _kind(segment)
+    return None
+
+
+def similar_role(headline: str, role_family: str | None) -> bool:
+    """True when the headline names the same kind of work as the job."""
+    words = _FAMILY_WORDS.get(role_family or "general", ())
+    return any(re.search(rf"\b{re.escape(word)}\b", headline, re.IGNORECASE) for word in words)
 
 
 def _upsert_fact(conn, prospect_id, ck, company, source, kind, ccny):
@@ -176,7 +186,7 @@ def add_contact(conn, name, profile_url, company, settings, *, title=None, kind=
 _CONTACT_SQL = """
 SELECT cf.source, cf.verified, cf.kind, cf.ccny, cf.mutual, cf.team,
        p.id AS prospect_id, p.name, p.profile_url, p.title AS headline, p.status,
-       p.connection_sent_at, p.connected_at, p.messaged_at,
+       p.connection_sent_at, p.connected_at, p.messaged_at, p.outreach_owner,
        o.id AS outreach_id, o.closed_at,
        EXISTS (SELECT 1 FROM job_events e WHERE e.outreach_id = o.id
                AND e.event IN ('message_sent', 'replied', 'referral_submitted')) AS ev_messaged
@@ -216,11 +226,15 @@ def company_contacts(conn, ck: str, include_closed: bool = False) -> list[dict]:
         closed = row["closed_at"] is not None
         if closed and not include_closed:
             continue
+        relationship = _relationship(row)
         people.append({
+            # job-sequence still owes them a step, unless the user vouched for them.
+            "automatic": (row["outreach_owner"] == legacy_db.SEQUENCE_OWNER
+                          and row["source"] != "user" and relationship != "messaged"),
             "prospect_id": row["prospect_id"], "name": row["name"],
             "profile_url": row["profile_url"], "headline": row["headline"] or "",
             "outreach_id": row["outreach_id"], "closed": closed,
-            "relationship": _relationship(row), "verified": bool(row["verified"]),
+            "relationship": relationship, "verified": bool(row["verified"]),
             "source": row["source"], "kind": row["kind"], "ccny": bool(row["ccny"]),
             "mutual": row["mutual"], "team": row["team"], "_row": row,
         })
@@ -240,8 +254,8 @@ def _reason(person: dict) -> str:
 def rank_contacts(conn, job_row, settings) -> dict:
     """{"primary", "backup", "recruiter"}, a role absent when nobody fits."""
     family = job_row["role_family"]
-    people = company_contacts(conn, job_row["company_key"])
-    engineers = [p for p in people if p["kind"] != "recruiter"]
+    people = [p for p in company_contacts(conn, job_row["company_key"]) if not p["automatic"]]
+    engineers =[p for p in people if p["kind"] != "recruiter"]
     recruiters = [p for p in people if p["kind"] == "recruiter"]
 
     def engineer_key(p):
@@ -278,19 +292,34 @@ def rank_contacts(conn, job_row, settings) -> dict:
     return result
 
 
+def search_title(role_family: str | None) -> str:
+    """The people-search job title for a role family."""
+    return _SEARCH_TITLE.get(role_family or "general", "software engineer")
+
+
+def recruiter_search_link(company: str, level: str | None) -> tuple[str, str]:
+    focus = "university" if level in ("internship", "new_grad") else "technical"
+    query = urlencode({"keywords": f'"{company}" {focus} recruiter'})
+    return (f"Recruiters at {company}",
+            "https://www.linkedin.com/search/results/people/?" + query)
+
+
 def search_links(company: str, role_family: str | None, settings,
                  *, employees_only: bool = False) -> list[tuple[str, str]]:
-    """LinkedIn people-search URLs for finding someone to ask. The user opens them."""
+    """LinkedIn people-search URLs for finding someone to ask.
+
+    employees_only leaves out the alumni and recruiter searches.
+    """
     def url(keywords: str) -> str:
         return "https://www.linkedin.com/search/results/people/?" + urlencode({"keywords": keywords})
 
-    title = _SEARCH_TITLE.get(role_family or "general", "software engineer")
-    ccny = (settings.get("College_names") or ["CCNY"])[0]
+    title = search_title(role_family)
+    ccny =(settings.get("College_names") or ["CCNY"])[0]
     links = [(f"{title.title()}s at {company}", url(f'"{company}" {title}'))]
     if title != "software engineer":
         links.append((f"Software engineers at {company}", url(f'"{company}" software engineer')))
     if employees_only:
         return links
     links.append((f"{ccny} alumni at {company}", url(f'"{company}" {ccny}')))
-    links.append((f"Recruiters at {company}", url(f'"{company}" university recruiter')))
+    links.append(recruiter_search_link(company, "new_grad"))
     return links
