@@ -25,7 +25,10 @@ def posting(**over):
 
 def settings_with(tmp_path, raw):
     path = tmp_path / "jobs_config.json"
-    path.write_text(json.dumps(raw), encoding="utf-8")
+    base = {"graduation": "2027-12", "filters": {"title_exclude": ["high school"]}}
+    if isinstance(raw.get("filters"), dict):
+        raw = {**raw, "filters": {**base["filters"], **raw["filters"]}}
+    path.write_text(json.dumps({**base, **raw}), encoding="utf-8")
     return load_settings(path)
 
 
@@ -97,6 +100,7 @@ def test_built_in_rules_survive_every_filter_being_open(tmp_path, title, descrip
     ({"graduation": "*"}, "graduation"),
     ({"sender_name": "*"}, "sender_name"),
     ({"College_names": ["CCNY", "*"]}, "College_names"),
+    ({"college_names": ["CCNY", "*"]}, "college_names"),
     ({"filters": "*"}, "filters"),
     ({"high_fit_score": "*"}, "high_fit_score"),
     ({"company_aliases": {"Citigroup": "*"}}, "company_aliases.Citigroup"),

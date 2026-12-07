@@ -2,15 +2,16 @@ Repository Guidelines
 
 ## Project Structure & Module Organization
 
-This repository is a small, single-account Python CLI for LinkedIn outreach. The
-planned top-level layout is:
+This repository is a small Python CLI for LinkedIn outreach and job referrals. It
+runs against one operator's own LinkedIn account at a time, configured through local
+files. The main top-level files are:
 
-- `cli.py` — command-line entry point (`search`, `connect`, `check-replies`,
-  `send-messages`, and `status`).
+- `cli.py` — command-line entry point (see the README for the command list).
 - `browser_actions.py` — Playwright browser operations and LinkedIn selectors.
-- `config.json` — target companies, titles, caps, delays, and message template.
-- `state.db` — local SQLite prospect state; do not commit it.
-- `tests/` — automated tests, especially for state transitions and non-browser
+- `config.example.json` / `jobs_config.example.json` — templates; copy them to the
+  gitignored `config.json` / `jobs_config.json` and edit those.
+- `state.db` — local SQLite state; do not commit it.
+- `test/` — automated tests, especially for state transitions and non-browser
   logic.
 
 Keep browser interaction isolated from persistence and CLI orchestration. Add
@@ -21,13 +22,13 @@ supporting modules only when they have a clear responsibility.
 Run commands from the repository root:
 
 ```bash
-python cli.py status
+python cli.py view_queue
 python cli.py search
 python -m pytest
 python -m compileall .
 ```
 
-`status` is a safe smoke test; `search` reads LinkedIn and updates the queue;
+`view_queue` is a safe smoke test; `search` reads LinkedIn and updates the queue;
 `pytest` runs the test suite; `compileall` catches Python syntax errors. Run
 outreach actions manually during development—do not schedule them until the
 flows have been validated.
@@ -58,9 +59,8 @@ add code intended to bypass security controls.
 
 ## Commits & Pull Requests
 
-No commit history exists yet, so no established convention can be inferred. Use
-short, imperative subjects such as `Add SQLite prospect queue`, and keep each
+Use short, imperative subjects such as `Add SQLite prospect queue`, and keep each
 commit focused. Pull requests should explain behavior changes, include test
 commands/results, document configuration changes, and call out any browser-flow
-risk. Do not include personal account data or screenshots containing private
+risk. Do not include account data, personal details or screenshots containing private
 profiles.

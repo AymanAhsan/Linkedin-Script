@@ -28,7 +28,7 @@ _FAMILY_WORDS = {
     "platform": ("infrastructure", "deploy", "pipeline", "aws", "docker", "kubernetes", "queue"),
     "developer_tools": ("tool", "cli", "sdk", "developer", "workflow", "agent", "extension"),
     "product": ("user", "feature", "ui", "frontend", "product"),
-    "applied_ai": ("llm", "model", "agent", "ai", "prompt", "scribe"),
+    "applied_ai": ("llm", "model", "agent", "ai", "prompt"),
     "ml": ("model", "training", "ml", "dataset", "inference"),
     "security": ("security", "vulnerab", "scan", "auth", "threat"),
 }
@@ -107,9 +107,10 @@ def parse_resume(paragraphs: list[str]) -> dict:
 def resume_path(settings: dict, role_family: str | None) -> Path | None:
     resumes = settings.get("resumes", {})
     filename = resumes.get(role_family or "general") or resumes.get("general")
-    if not filename:
+    directory = settings.get("resume_dir")
+    if not filename or not directory:
         return None
-    path = Path(os.path.expanduser(settings.get("resume_dir", ""))) / filename
+    path = Path(os.path.expanduser(directory)) / filename
     return path if path.is_file() else None
 
 

@@ -4,11 +4,14 @@ The `notifications` row is claimed (and committed) before sending so two
 overlapping runs cannot both notify; it is released if sending fails so the next
 run retries. Windows toasts go through powershell.exe 5.1 and WinRT; the title
 and body travel in environment variables and are added as XML text nodes, never
-interpolated into the script.
+interpolated into the script. macOS uses osascript and Linux uses notify-send;
+`notify.backend` ("auto", "windows", "macos", "linux" or "none") picks one. When
+no backend is available nothing is claimed and the result reports `disabled`.
 """
 
 import base64
 import os
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -53,6 +56,70 @@ def toast(title: str, body: str, timeout: int = 30) -> None:
         raise RuntimeError(f"toast failed: exit {done.returncode}")
 
 
+# The script reads its arguments from argv, so title and body are never spliced in.
+MACOS_SCRIPT = (
+    "on run argv\n"
+    "display notification (item 2 of argv) with title (item 1 of argv)\n"
+    "end run"
+)
+
+
+def toast_macos(title: str, body: str, timeout: int = 30) -> None:
+    """Show a macOS banner via osascript. Raises on any failure so the claim is released."""
+    try:
+        done = subprocess.run(["osascript", "-e", MACOS_SCRIPT, title, body],
+                              capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"notification failed: {type(exc).__name__}") from None
+    if done.returncode != 0:
+        raise RuntimeError(f"notification failed: exit {done.returncode}")
+
+
+def toast_linux(title: str, body: str, timeout: int = 30) -> None:
+    """Show a desktop notification via notify-send. Raises on any failure."""
+    try:
+        done = subprocess.run(["notify-send", "--", title, body],
+                              capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"notification failed: {type(exc).__name__}") from None
+    if done.returncode != 0:
+        raise RuntimeError(f"notification failed: exit {done.returncode}")
+
+
+def backend_name(settings: dict) -> str | None:
+    """The notifier that will be used here: "windows", "macos", "linux" or None (disabled)."""
+    choice = str((settings.get("notify") or {}).get("backend", "auto")).strip().lower()
+    platform = sys.platform
+    on_linux = platform.startswith("linux")
+    if choice == "auto":
+        if platform == "win32":
+            return "windows"
+        if platform == "darwin":
+            return "macos" if shutil.which("osascript") else None
+        if on_linux:
+            return "linux" if shutil.which("notify-send") else None
+        return None
+    if choice == "windows":
+        return "windows" if platform == "win32" else None
+    if choice == "macos":
+        return "macos" if platform == "darwin" and shutil.which("osascript") else None
+    if choice == "linux":
+        return "linux" if on_linux and shutil.which("notify-send") else None
+    return None  # "none", or an unrecognised value
+
+
+def default_sender(settings: dict):
+    """The sender function for the configured backend, or None when notifications are off."""
+    backend = backend_name(settings)
+    if backend == "windows":
+        return toast
+    if backend == "macos":
+        return toast_macos
+    if backend == "linux":
+        return toast_linux
+    return None
+
+
 def _person(person: dict, label: str) -> str:
     return f"{label}: {person['name']} ({person['relationship'].replace('never', 'not contacted')})"
 
@@ -84,11 +151,17 @@ def build_message(conn, job, settings: dict, now: datetime) -> tuple[str, str]:
 
 def notify_new_jobs_detailed(conn, settings: dict, send=None, now: datetime | None = None) -> dict:
     """Notify the best un-notified high-fit jobs, at most `max_notifications_per_run`."""
-    out = {"sent": 0, "failed": 0, "waiting": 0, "ids": []}
+    out = {"sent": 0, "failed": 0, "waiting": 0, "ids": [], "disabled": False}
     if not settings.get("notify", {}).get("enabled", True):
         return out
+    if send is None:
+        send = default_sender(settings)
+        if send is None:
+            # No notifier on this platform: a clean skip. Nothing is claimed, so
+            # jobs are still notified once a backend exists.
+            out["disabled"] = True
+            return out
     now = now or datetime.now()
-    send = send or toast
     limit = max(0, int(settings.get("max_notifications_per_run", 5)))
     candidates = [r["id"] for r in conn.execute(
         "SELECT id FROM jobs WHERE status IN ('new', 'review') AND score >= ? "

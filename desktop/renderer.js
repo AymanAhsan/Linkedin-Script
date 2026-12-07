@@ -323,7 +323,7 @@ function personTable() {
 }
 const identityFields = [
   ['title', 'Title'], ['kind', 'Role', 'select', ['engineer', 'recruiter']],
-  ['team', 'Team'], ['mutual', 'Mutual connection'], ['ccny', 'CCNY connection', 'checkbox'],
+  ['team', 'Team'], ['mutual', 'Mutual connection'], ['ccny', 'Shared school', 'checkbox'],
 ];
 function addContactForm(fixed) {
   return commandForm('add-contact', [
@@ -444,7 +444,7 @@ function referralSearch(job) {
   const title = 'Find referral contacts';
   if (!state.data.hasOutreachConfig) {
     return panel(title, null, empty('config.json is missing',
-      'Add config.json to the checkout before searching LinkedIn.', button('Open Settings', launchSettings)));
+      'Copy config.example.json to config.json in the checkout, edit it, then search LinkedIn again.', button('Open Settings', launchSettings)));
   }
   const limit = b('input', '');
   limit.type = 'number';

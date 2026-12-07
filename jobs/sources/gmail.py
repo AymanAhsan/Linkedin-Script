@@ -319,8 +319,14 @@ def login(credentials_file, token_file, *, open_browser=None, opener=None,
         "code_challenge_method": "S256", "state": state,
         "access_type": "offline", "prompt": "consent",
     })
+    # Print the URL too, so a headless machine can still be signed in by opening it elsewhere.
+    print("Open this URL to sign in to Gmail (it expects a browser on this machine):")
+    print(url, flush=True)
     try:
         (open_browser or webbrowser.open)(url)
+    except (OSError, webbrowser.Error):
+        pass  # no usable browser here; the printed URL is the fallback
+    try:
         deadline = clock() + timeout
         while server.result is None and clock() < deadline:
             server.handle_request()

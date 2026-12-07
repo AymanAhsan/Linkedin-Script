@@ -2,6 +2,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import config
+
 PROSPECT_STATUSES = (
     "queued",
     "connection_sent",
@@ -76,7 +78,10 @@ def _ensure_owner_column(conn, path):
         if missing():  # anything but another process winning the race
             raise
 
-def get_conn(path="state.db"):
+def get_conn(path=None):
+    """Open (and create) the queue database; None means the configured default."""
+    if path is None:
+        path = config.default_state_db()
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
@@ -89,8 +94,10 @@ def is_blacklisted(conn, profile_url):
     ).fetchone() is not None
 
 
-def blacklisted_keys(path="state.db"):
+def blacklisted_keys(path=None):
     """profile_key() of everyone blacklisted. Never creates or writes the file."""
+    if path is None:
+        path = config.default_state_db()
     if not Path(path).exists():
         return set()
     uri = f"{Path(path).resolve().as_uri()}?mode=ro"
@@ -197,31 +204,34 @@ def select_prospects_to_connect(conn, daily_limit, now=None):
     ).fetchall()
 
 
-def connection_lock(db_path="state.db"):
+def connection_lock(db_path=None):
     """Serialize invite runs that share a daily connection budget."""
     from jobs.sync import file_lock
+
+    if db_path is None:
+        db_path = config.default_state_db()
 
     return file_lock(Path(f"{db_path}.invites.lock"))
 
 
-async def find_queued_prospects():
+async def find_queued_prospects(db_path=None):
     """Send invites for the general prospect queue."""
-    with connection_lock() as held:
+    with connection_lock(db_path) as held:
         if not held:
             print("Another connection-request run is active.")
             return
-        await _send_queued_connections()
+        await _send_queued_connections(db_path)
 
 
-async def _send_queued_connections():
+async def _send_queued_connections(db_path=None):
     # Imported here: cli and browser_actions import this module at load time.
     from playwright.async_api import async_playwright
     import browser_actions
     from cli import load_config
 
-    config = load_config()
-    conn = get_conn(path="state.db")
-    daily_limit = config.get("daily_connection_limit", 10)
+    settings = load_config()
+    conn = get_conn(path=db_path)
+    daily_limit = config.daily_connection_limit(settings)
 
     try:
         rows = select_prospects_to_connect(conn, daily_limit)
@@ -239,11 +249,11 @@ async def _send_queued_connections():
         try:
             page = await context.new_page()
             await browser_actions.assert_logged_in(page)
-            await browser_actions.connect_users(page, users)
+            await browser_actions.connect_users(page, users, db_path=db_path)
         finally:
             await browser.close()
 
-def mark_connection_sent(prospect_id, db_path="state.db"):
+def mark_connection_sent(prospect_id, db_path=None):
     """Record that an invite was just sent; does not mean it was accepted."""
     now = datetime.now().isoformat()
     conn = get_conn(path=db_path)
@@ -255,7 +265,7 @@ def mark_connection_sent(prospect_id, db_path="state.db"):
     conn.close()
 
 
-def mark_email_required(prospect_id, db_path="state.db"):
+def mark_email_required(prospect_id, db_path=None):
     """Blacklist a prospect who cannot be invited without their email address."""
     conn = get_conn(path=db_path)
     try:
@@ -265,7 +275,7 @@ def mark_email_required(prospect_id, db_path="state.db"):
         conn.close()
 
 
-def mark_connected(prospect_id, db_path="state.db"):
+def mark_connected(prospect_id, db_path=None):
     """Record that `check-replies` confirmed a pending invite was accepted."""
     now = datetime.now().isoformat()
     conn = get_conn(path=db_path)
@@ -290,7 +300,7 @@ def select_pending_connections(conn):
     ).fetchall()
 
 
-async def check_replies(db_path="state.db"):
+async def check_replies(db_path=None):
     """Promote 'connection_sent' prospects to 'connected' once LinkedIn confirms.
 
     Walks the connections page (sorted "Recently added" by LinkedIn) and
@@ -302,6 +312,8 @@ async def check_replies(db_path="state.db"):
     from playwright.async_api import async_playwright
     import browser_actions
 
+    if db_path is None:
+        db_path = config.default_state_db()
     conn = get_conn(path=db_path)
     try:
         pending = select_pending_connections(conn)
@@ -437,7 +449,7 @@ def select_prospects_to_message(conn, daily_limit, wait_days, now=None):
     ).fetchall()
 
 
-def mark_messaged(prospect_id, company, db_path="state.db"):
+def mark_messaged(prospect_id, company, db_path=None):
     """Record that the one follow-up message was just sent.
 
     Also backfills company from the freshly scraped profile chip, without
@@ -454,18 +466,19 @@ def mark_messaged(prospect_id, company, db_path="state.db"):
     conn.close()
 
 
-async def send_due_messages():
+async def send_due_messages(db_path=None):
     """Send the one follow-up message to every connection that's due it."""
     # Imported here: cli and browser_actions import this module at load time.
     from playwright.async_api import async_playwright
     import browser_actions
     from cli import load_config
 
-    config = load_config()
-    conn = get_conn(path="state.db")
-    daily_limit = config.get("daily_message_limit", 5)
-    wait_days = config.get("wait_days_before_message", 2)
-    message_template = config["message_template"]
+    settings = load_config()
+    config.require_keys(settings, "message_template")
+    conn = get_conn(path=db_path)
+    daily_limit = config.daily_message_limit(settings)
+    wait_days = config.wait_days_before_message(settings)
+    message_template = settings["message_template"]
 
     rows = select_prospects_to_message(conn, daily_limit, wait_days)
     if not rows:
@@ -479,6 +492,6 @@ async def send_due_messages():
         try:
             page = await context.new_page()
             await browser_actions.assert_logged_in(page)
-            await browser_actions.message_users(page, users, message_template)
+            await browser_actions.message_users(page, users, message_template, db_path=db_path)
         finally:
             await browser.close()

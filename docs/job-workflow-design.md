@@ -72,8 +72,8 @@ run_sync(settings, db_path=None, sources=None, dry_run=False, send=None, now=Non
 
 ```jsonc
 {
-  "graduation": "2027-12",
-  "College_names": ["CCNY", "City College of New York", "City College"],
+  "graduation": "YYYY-MM",            // your expected graduation month; null skips the graduation rules
+  "college_names": ["Your University"], // legacy spelling "College_names" is still read
   "filters": {
     "role_families": ["backend","platform","developer_tools","product","applied_ai","ml","security","general"],
     "employment_types": ["internship","new_grad"],
@@ -84,22 +84,22 @@ run_sync(settings, db_path=None, sources=None, dry_run=False, send=None, now=Non
   },
   "high_fit_score": 70,
   "urgency": { "near_deadline_days": 7, "fresh_posting_days": 3, "fast_moving_companies": [] },
-  "company_aliases": { "Citigroup": "Citi" },
+  "company_aliases": { "Example Holdings": "Example" },
   "sources": {
-    "greenhouse": [ { "company": "Example", "board": "example" } ],
-    "lever": [ { "company": "Example", "site": "example" } ],
+    "greenhouse": [ { "company": "Example Corp", "board": "example" } ],
+    "lever": [ { "company": "Example Corp", "site": "example" } ],
     "gmail": { "enabled": false, "label": "job-alerts",
                "credentials_file": "~/.linkedin-outreach/gmail_client.json",
                "token_file": "~/.linkedin-outreach/gmail_token.json", "max_messages": 50 }
   },
-  "watchlist": ["Example"],
-  "resume_dir": "C:/path/to/Tailored Resumes",
-  "resumes": { "backend": "Ayman_Ahsan_Backend_SWE_Resume.docx", "...": "..." },
-  "projects": { "backend": "DocFi", "platform": "DocFi", "developer_tools": "CodeRelay",
-                "security": "Scanity", "applied_ai": "Scanity", "product": null,
-                "ml": null, "general": "DocFi" },
-  "sender_name": "Ayman",
-  "school_short": "CCNY",
+  "watchlist": ["Example Corp"],
+  "resume_dir": "~/Documents/Resumes",
+  "resumes": { "backend": "backend_resume.docx", "general": "general_resume.docx" },
+  "projects": { "backend": "Project A", "platform": "Project A", "developer_tools": "Project B",
+                "security": "Project C", "applied_ai": "Project C", "product": null,
+                "ml": null, "general": "Project A" },
+  "sender_name": "Your Name",
+  "school_short": "Your School",
   "connection_note_limit": 300,
   "follow_up_days": 7,
   "notify": { "enabled": true },
@@ -118,8 +118,8 @@ other hard rejects are not configurable and still apply. `load_settings` raises 
 
 **Filters.** Hard reject: seniority titles (senior, staff, principal, lead,
 manager, II, III), required years of experience of 2 or more, PhD/Master's
-required, a stated graduation window that excludes 2027-12, an internship for a
-summer after graduation (2028 on), a non-engineering title, a disabled role
+required, a stated graduation window that excludes the configured graduation month, an internship for a
+summer after graduation, a non-engineering title, a disabled role
 family, location/workplace/age outside the configured filter. `unclear` (never
 rejected): no graduation statement, no description, or level not determinable
 for a posting with no description. A described posting with no internship or
@@ -133,7 +133,7 @@ or a school); `search` (`prospects.company`, only the old search target).
 Only the user sets verified.
 
 **Ranking.** Verified employer, then evidence strength, then relationship
-(messaged/replied > connected > invite pending > never contacted), CCNY or
+(messaged/replied > connected > invite pending > never contacted), a shared school or
 named mutual connection, team/role relevance of the headline. Recruiters are
 ranked separately: university/early-career first for internship and new_grad,
 otherwise recruiters naming the function. Closed (dismissed) threads are skipped.
@@ -142,7 +142,7 @@ otherwise recruiters naming the function. Closed (dismissed) threads are skipped
 (within the limit). Recruiter -> `recruiter_message`. Each names the exact job
 title and company. A project sentence is derived from a bullet in that role
 family's résumé for the mapped project; if the résumé is missing or has no such
-project, leave it out. Mention CCNY overlap or a mutual only when recorded.
+project, leave it out. Mention shared-school overlap or a mutual only when recorded.
 Never quote a number that is not in the chosen résumé bullet.
 
 **Duplicate outreach.** An invite already pending, or anyone at the employer

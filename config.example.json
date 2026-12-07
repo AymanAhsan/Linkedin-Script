@@ -1,0 +1,37 @@
+{
+  "target_companies": ["Example Corp"],
+  "titles": ["Software Engineer"],
+  "daily_connection_limit": 5,
+  "daily_message_limit": 1,
+  "wait_days_before_message": 2,
+  "find_users": 5,
+  "connection_search_keywords": "Engineer",
+  "message_template": "Hi {first_name}, I came across your profile and your work at {company} caught my eye. I'm exploring roles in the field and would value hearing a bit about your team and experience there. Thanks for considering!",
+
+  "connected": false,
+  "state_db_path": null,
+
+  "pacing": {
+    "action_gap_seconds": [20, 60],
+    "page_gap_seconds": [2, 5],
+    "search_gap_seconds": [3, 8],
+    "company_gap_seconds": [5, 15]
+  },
+
+  "browser": {
+    "timezone_id": "America/New_York",
+    "viewport": {"width": 1920, "height": 1080},
+    "channel": "chrome"
+  },
+
+  "_notes": [
+    "Copy this file to config.json and edit it. config.json holds personal data and is gitignored. Set CONFIG_PATH to use a config file elsewhere.",
+    "Keys starting with an underscore are ignored.",
+    "daily_connection_limit is capped at 10 in code, whatever is set here.",
+    "message_template may only use {first_name} and {company}.",
+    "connected: true restricts the search to your existing network (connectionOf=me).",
+    "state_db_path: null keeps state.db in the repo root; env STATE_DB overrides this. Relative paths resolve against the repo root.",
+    "pacing values are [low, high] seconds with jitter. They can be made longer but never shorter than the defaults shown here.",
+    "browser.timezone_id: set this to your own IANA timezone (e.g. Europe/London) so the browser matches your real location. The locale is fixed to en-US because every LinkedIn selector matches English text. The fingerprint is pinned per run, never randomized."
+  ]
+}

@@ -6,7 +6,7 @@ product
 
 ## Users
 
-A single-account operator who manages LinkedIn outreach and job referrals on Windows.
+A single user who manages LinkedIn outreach and job referrals on their own account. The desktop app is built for Windows.
 
 ## Product Purpose
 

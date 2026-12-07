@@ -78,9 +78,38 @@ RESUME_PARAGRAPHS = [
 ]
 
 
+_RESUME_NAMES = {
+    "backend": "Backend_SWE", "product": "Product_Engineer",
+    "applied_ai": "Applied_AI_Engineer", "developer_tools": "Developer_Tools_DevEx",
+    "platform": "Platform_Infrastructure", "security": "Security_Engineering",
+    "ml": "ML_Engineering",
+}
+# The identity the tool used to ship with. Defaults are now empty, so the
+# fixtures pass it explicitly and the original wording is still verified.
+IDENTITY = {
+    "graduation": "2027-12",
+    "college_names": ["CCNY", "City College of New York", "City College"],
+    "school_short": "CCNY",
+    "sender_name": "Ayman",
+    "resumes": {**{f: f"Ayman_Ahsan_{n}_Resume.docx" for f, n in _RESUME_NAMES.items()},
+                "general": "Ayman_Ahsan_Backend_SWE_Resume.docx"},
+    "projects": {"backend": "DocFi", "platform": "DocFi", "developer_tools": "CodeRelay",
+                 "security": "Scanity", "applied_ai": "Scanity", "product": None,
+                 "ml": None, "general": "DocFi"},
+    "company_aliases": {"Citigroup": "Citi"},
+    "filters": {"title_exclude": ["high school"]},
+}
+
+
+def personal_settings(tmp_path):
+    path = tmp_path / "identity.json"
+    path.write_text(json.dumps(IDENTITY), encoding="utf-8")
+    return load_settings(path)
+
+
 @pytest.fixture
 def settings(tmp_path):
-    cfg = load_settings(tmp_path / "missing.json")
+    cfg = personal_settings(tmp_path)
     cfg["resume_dir"] = str(tmp_path / "resumes")
     (tmp_path / "resumes").mkdir()
     write_docx(tmp_path / "resumes" / cfg["resumes"]["backend"], RESUME_PARAGRAPHS)
@@ -564,7 +593,7 @@ def test_manual_posting():
 
 def test_settings_deep_merge_and_example_file(tmp_path):
     override = tmp_path / "jobs_config.json"
-    override.write_text(json.dumps({"filters": {"max_age_days": 10}, "sender_name": "Kim"}))
+    override.write_text(json.dumps({**IDENTITY, "filters": {"max_age_days": 10}, "sender_name": "Kim"}))
     merged = load_settings(override)
     assert merged["filters"]["max_age_days"] == 10
     assert merged["filters"]["employment_types"] == ["internship", "new_grad"]
@@ -574,8 +603,11 @@ def test_settings_deep_merge_and_example_file(tmp_path):
         (__import__("pathlib").Path(__file__).resolve().parent.parent
          / "jobs_config.example.json").read_text(encoding="utf-8"))
     assert example["sources"]["greenhouse"] == [] and example["sources"]["gmail"]["enabled"] is False
-    assert load_settings(override.parent / "nope.json") == load_settings(
-        __import__("pathlib").Path(__file__).resolve().parent.parent / "jobs_config.example.json")
+    example_path = __import__("pathlib").Path(__file__).resolve().parent.parent / "jobs_config.example.json"
+    loaded = load_settings(example_path)
+    assert loaded["college_names"] == ["Your University"] and "College_names" not in loaded
+    assert not re.search(r"Ayman|CCNY|DocFi|Scanity|CodeRelay", example_path.read_text(encoding="utf-8"))
+    assert load_settings(override.parent / "nope.json")["sender_name"] == ""
 
 
 def test_jobs_package_never_imports_the_browser():
@@ -583,3 +615,77 @@ def test_jobs_package_never_imports_the_browser():
     for path in (pathlib.Path(__file__).resolve().parent.parent / "jobs").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"^\s*(?:from|import)\s+(?:browser_actions|playwright)", text, re.M), path
+
+
+# --- generic (non-personal) defaults and templates ---------------------------
+
+def test_empty_identity_defaults_give_clean_drafts(tmp_path):
+    cfg = load_settings(tmp_path / "missing.json")
+    assert cfg["sender_name"] == "" and cfg["graduation"] is None and cfg["projects"] == {}
+    assert cfg["resumes"] == {} and cfg["college_names"] == [] and cfg["company_aliases"] == {}
+    for kind in ("connection_note", "referral_request", "recruiter_message", "follow_up"):
+        text = drafts.compose(kind, job_title="Role X", company="Acme",
+                              contact={"name": "Pat Doe", "ccny": True, "team": "Payments"},
+                              settings=cfg, project_sentence=None)
+        assert "  " not in text and "CCNY" not in text and "Ayman" not in text, text
+        assert "Role X" in text and "Acme" in text
+        assert not text.endswith(" ") and "student" not in text and "graduating" not in text
+    referral = drafts.compose("referral_request", job_title="Role X", company="Acme",
+                              contact={"name": "Pat Doe"}, settings=cfg)
+    assert referral.startswith("Hi Pat,\n\nI saw Acme is hiring for Role X.")
+    assert referral.endswith("Thanks,")
+
+
+def test_partial_identity_omits_only_the_missing_clauses(settings):
+    settings["school_short"] = ""
+    settings["college_names"] = []
+    text = drafts.compose("referral_request", job_title="Role X", company="Acme",
+                          contact={"name": "Pat Doe", "ccny": True}, settings=settings)
+    assert "I'm Sam, graduating in December 2027." in text and "went to" not in text
+    settings["graduation"] = None
+    note = drafts.compose("connection_note", job_title="Role X", company="Acme",
+                          contact={"name": "Pat Doe"}, settings=settings)
+    assert note == "Hi Pat, I'm Sam, interested in the Role X role at Acme. I'd love to connect."
+
+
+def test_legacy_college_names_key_still_works(tmp_path):
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps({"College_names": ["Old State", "OSU"]}), encoding="utf-8")
+    cfg = load_settings(path)
+    assert cfg["college_names"] == ["Old State", "OSU"] and "College_names" not in cfg
+    path.write_text(json.dumps({"College_names": ["Old"], "college_names": ["New"]}), encoding="utf-8")
+    assert load_settings(path)["college_names"] == ["New"]
+    # An in-memory settings dict that still uses the old spelling is honoured too.
+    links = contacts.search_links("Acme", "backend", {"College_names": ["Old State"]})
+    assert any("Old State alumni" in label for label, _ in links)
+    assert not any("alumni" in label for label, _ in
+                   contacts.search_links("Acme", "backend", {}))
+
+
+def test_missing_graduation_skips_the_graduation_rules(settings):
+    settings["graduation"] = None
+    early = run_filter(settings, "Software Engineer Intern, Summer 2028", ELIGIBLE_DESC)
+    assert early.accepted and not any("graduation" in r.lower() for r in early.reasons)
+    window = run_filter(settings, "Backend Engineer Intern",
+                        "Summer intern role. Graduating between December 2025 and June 2026.")
+    assert window.accepted
+    assert not any("graduation" in r.lower() for r in window.reasons)
+
+
+def test_templates_override_and_unknown_placeholder_raises(settings):
+    settings["templates"] = {"follow_up": "Hey {first}, still keen on {job_title} at {company}. {sender}"}
+    assert drafts.compose("follow_up", job_title="R", company="Acme",
+                          contact={"name": "Pat Doe"}, settings=settings) == \
+        "Hey Pat, still keen on R at Acme. Sam"
+    settings["templates"] = {"follow_up": "Hi {firstname}, hello"}
+    with pytest.raises(ValueError, match=r"template 'follow_up'.*\{firstname\}"):
+        drafts.compose("follow_up", job_title="R", company="Acme",
+                       contact={"name": "Pat"}, settings=settings)
+    settings["templates"] = {"follow_up": "Hi {}, {"}
+    with pytest.raises(ValueError, match="follow_up"):
+        drafts.compose("follow_up", job_title="R", company="Acme",
+                       contact={"name": "Pat"}, settings=settings)
+    settings["templates"] = {"not_a_template": "x"}
+    with pytest.raises(ValueError, match="not_a_template"):
+        drafts.compose("follow_up", job_title="R", company="Acme",
+                       contact={"name": "Pat"}, settings=settings)

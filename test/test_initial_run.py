@@ -10,6 +10,7 @@ ends, pass or fail.
 """
 
 import asyncio
+import json
 import os
 import sqlite3
 import sys
@@ -44,6 +45,19 @@ def _card(name, url, headline, location, state):
 SEARCH_PAGE = "<html><body><main>{}</main></body></html>".format(
     "".join(_card(*p) for p in PEOPLE)
 )
+
+
+@pytest.fixture(autouse=True)
+def config_file(tmp_path, monkeypatch):
+    """Supply config through CONFIG_PATH; a fresh checkout has no config.json."""
+    path = tmp_path / "test_config.json"
+    path.write_text(json.dumps({
+        "target_companies": ["Example Corp"],
+        "titles": ["Software Engineer"],
+        "message_template": "Hi {first_name}, how is {company}?",
+    }), encoding="utf-8")
+    monkeypatch.setenv("CONFIG_PATH", str(path))
+    return path
 
 
 @pytest.fixture
