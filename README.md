@@ -42,7 +42,7 @@ the full design rationale and constraints.
      "daily_message_limit": 1,
      "wait_days_before_message": 2,
      "find_users": 5,
-     "message_template": "Hi {first_name}, I noticed you're on the {company} eng team — ..."
+     "message_template": "Hey {first_name}, I saw you work at {company} as {article} {role}. ..."
    }
    ```
 
@@ -106,7 +106,7 @@ the full design rationale and constraints.
 | `daily_message_limit` | Max follow-up messages sent per calendar day. |
 | `wait_days_before_message` | Days to wait after a connection is accepted before sending the follow-up. |
 | `find_users` | How many search results to pull per `search`/`daily-sequence` run. |
-| `message_template` | Follow-up message text; supports `{first_name}` / `{company}` placeholders. |
+| `message_template` | Follow-up message text; supports `{first_name}`, `{company}`, `{role}` and `{article}` ("a"/"an" to match the role). Company and role are read live from the first Experience entry; if no current role is found the person is skipped, not messaged. |
 
 `config.json`, `state.db`, and `storage_state.json` all hold personal data and
 are gitignored — never commit them.
@@ -301,7 +301,7 @@ The first run of any command adds that column to `state.db` and saves a copy as
 
 ### Scheduling
 
-The job sync task lives in the separate `linkedin-scheduler` folder; its README
-covers install (`install_job_sync.ps1`), preview, logs, pause and removal. With
-`pause_rotation_for_new_openings` on, the company rotation skips a slot
-(including its follow-ups) while there are untouched high-fit openings.
+The two Windows scheduled tasks, `LinkedIn Company Rotation - Slot 1` and
+`Slot 2`, now run `python cli.py job-sequence` from this folder instead of the
+old `linkedin-scheduler\run_daily.py` rotation. Their daily triggers are
+unchanged. Disable or remove them in Task Scheduler to stop the automation.
