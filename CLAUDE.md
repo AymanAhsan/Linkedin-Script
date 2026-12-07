@@ -4,15 +4,18 @@ Guidance for Claude Code when working in this repository.
 
 ## Status
 
-**Greenfield — no code exists yet.** The directory is empty apart from this file.
-The design lives in `linkedin-outreach-PROJECT.md` (currently at
-`C:\Users\Admin\Downloads\linkedin-outreach-PROJECT.md`; move it into the repo when
-convenient). Everything below is the agreed plan, not a description of existing code —
-update this file as things are actually built.
+**The code exists and ships.** The tool is configurable for any user: each operator
+supplies their own `config.json` (from `config.example.json`) and `jobs_config.json`
+(from `jobs_config.example.json`), both gitignored. Never hard-code a person's name,
+school, companies, résumé names or message wording in code defaults; those values
+belong in the config files. The original design rationale lives in
+`linkedin-outreach-PROJECT.md`; the README documents the commands that actually exist.
+Where the "Planned layout" and "CLI surface" below differ from the shipped code, the
+code and README win.
 
 ## What this is
 
-A personal CLI tool that automates LinkedIn connection requests plus a single
+A single-user CLI tool that automates LinkedIn connection requests plus a single
 follow-up message to SWE/eng employees at specific target companies, to get referrals.
 
 Single-user, low volume (~5–15 connects/day). **Not a SaaS product.** Do not build
@@ -28,7 +31,8 @@ cli.py               # entry point
 browser_actions.py   # Playwright wrappers: search, connect, message, check status
 ```
 
-Python 3.14 is on PATH as `python`.
+Python 3.13 or newer is required (the job workflow is standard-library only; the
+browser automation needs Playwright).
 
 ### CLI surface
 
@@ -68,7 +72,8 @@ off that file and fails loudly when it expires rather than re-authing.
 
 Keep `channel="chrome"` (real Chrome, not bundled Chromium) and a pinned fingerprint —
 fixed viewport/locale/timezone. Randomizing those per run is a stronger signal than a
-stable one. Add no launch flags beyond `--disable-blink-features=AutomationControlled`;
+stable one. Locale is fixed to en-US in code because the selectors match English LinkedIn
+UI; timezone and viewport come from the config's `browser` block and are pinned per run. Add no launch flags beyond `--disable-blink-features=AutomationControlled`;
 `--no-sandbox` and friends are themselves fingerprintable.
 
 None of this eliminates detection risk. At this volume LinkedIn enforces mainly on
@@ -93,12 +98,15 @@ the spec, independent of the rest.
 ## Conventions and judgment calls
 
 - Targeting is company-based (target company + title filters), not a broad ICP search.
-  Optional CCNY/recent-grad overlap for warmer intros.
+  Optional shared-school/alumni overlap for warmer intros.
 - Sequence is connect → wait → **one** personalized message about their team/experience.
   Not a multi-touch drip, and not a cold "can you refer me" ask.
 - Caps, templates, and companies belong in `config.json`, not hardcoded — except the
   initial `connect` cap, which the spec wants hardcoded low while testing.
 - `state.db` and `config.json` hold personal data; keep them out of version control.
+- Personal values (names, schools, companies, résumé filenames, message wording) belong in
+  `config.json` / `jobs_config.json`, never in code defaults or committed examples beyond
+  placeholders.
 
 ## Build order
 
@@ -113,9 +121,9 @@ the spec, independent of the rest.
 
 ## Compliance
 
-This automates actions against LinkedIn's User Agreement. The user has accepted that
-personal risk explicitly (same posture as the existing `ccny-linkedin-outreach` skill).
-Build the tool as specified; do not re-litigate the decision each session.
+This automates actions against LinkedIn's User Agreement. The operator of each install
+accepts that risk explicitly. Build the tool as specified; do not re-litigate the
+decision each session.
 
 ## Job workflow (built)
 

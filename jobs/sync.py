@@ -265,6 +265,10 @@ def _run(conn, settings, sources, skipped, send, now, dry_run, emit) -> dict:
         result["notified"] = detail["sent"]
         result["notify_failed"] = detail["failed"]
         result["notified_ids"] = detail["ids"]
+        result["notify_disabled"] = detail.get("disabled", False)
+        if result["notify_disabled"]:
+            emit("notifications are off: no notifier for this platform "
+                 "(set notify.backend in jobs_config.json)")
         if detail["failed"]:
             emit("a notification could not be sent; it will be retried next run")
     except Exception as exc:

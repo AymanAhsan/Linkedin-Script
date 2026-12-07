@@ -34,6 +34,8 @@ def add_job(conn, company, role_family="general", score=50, status="review"):
 @pytest.fixture
 def workdir(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    # The database lives at one absolute path now, not "state.db" in the cwd.
+    monkeypatch.setenv("STATE_DB", str(tmp_path / "state.db"))
     monkeypatch.setattr(cli, "load_config", lambda: {})
     monkeypatch.setattr(job_settings, "load_settings", lambda *_: {})
     return tmp_path
@@ -198,7 +200,8 @@ def test_later_job_syncs_leave_found_people_in_the_automatic_flow(workdir, monke
         source="linkedin", company="Braze", title="Software Engineering Intern",
         url="https://www.linkedin.com/jobs/view/1234567", description="Internship 2027",
     )
-    settings = job_settings.DEFAULTS
+    # Graduation is user-supplied now; give one so "Internship 2027" is judged.
+    settings = {**job_settings.DEFAULTS, "graduation": "2027-12"}
     with closing(store.connect("state.db")) as conn:
         job_id, _ = sync.ingest(conn, posting, settings)
         assert store.get_job(conn, job_id)["status"] == "review"
@@ -236,7 +239,8 @@ def test_later_job_syncs_leave_found_people_in_the_automatic_flow(workdir, monke
 
 
 def test_a_contact_the_user_vouches_for_goes_to_the_job_workflow(workdir):
-    settings = job_settings.DEFAULTS
+    # Graduation is user-supplied now; give one so "Internship 2027" is judged.
+    settings = {**job_settings.DEFAULTS, "graduation": "2027-12"}
     with closing(store.connect("state.db")) as conn:
         add_job(conn, "Braze")
         url = "https://www.linkedin.com/in/known/"

@@ -8,14 +8,13 @@
 
 import argparse
 import asyncio
-import json
-import random
 import re
 from contextlib import closing, nullcontext
-from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+import config
+import env_config  # noqa: F401  (loads .env so CONFIG_PATH / STATE_DB can live there)
 from config import link_builder
 from db import (
     PROSPECT_STATUSES,
@@ -30,10 +29,29 @@ from db import (
 
 
 def load_config() -> dict:
-    # Explicit UTF-8: the Windows default (cp1252) turns an em dash in the
-    # message template into "â€”" in the text that gets sent.
-    with open(Path(__file__).with_name("config.json"), encoding="utf-8") as f:
-        return json.load(f)
+    """Read and validate the config file (CONFIG_PATH, else repo-root config.json).
+
+    Kept as the single entry point: db.py and browser_actions.py import it from
+    here, and tests patch it.
+    """
+    return config.read_config()
+
+
+def _state_db() -> str:
+    try:
+        return config.state_db_path(load_config())
+    except config.ConfigNotFoundError:  # read-only commands like view_queue need no config
+        return config.state_db_path({})
+
+
+def _gap(name: str) -> float:
+    """A jittered pause (seconds) from config["pacing"][name], never below the floor.
+    With no config file the default (floor) range applies."""
+    try:
+        cfg = load_config()
+    except config.ConfigNotFoundError:
+        cfg = {}
+    return config.jitter(cfg, name)
 
 
 async def cmd_login() -> None:
@@ -50,14 +68,15 @@ async def cmd_login() -> None:
 async def cmd_search() -> None:
     import browser_actions
 
-    config = load_config()
+    settings = load_config()
+    config.require_keys(settings, "target_companies", "titles")
     url = link_builder(
-        config["target_companies"],
-        config["titles"],
-        connected=config.get("connected", False),
+        settings["target_companies"],
+        settings["titles"],
+        connected=settings.get("connected", False),
     )
     async with async_playwright() as playwright:
-        await browser_actions.run(playwright, url)
+        await browser_actions.run(playwright, url, db_path=config.state_db_path(settings))
 
 
 async def cmd_collect_prospects() -> None:
@@ -69,12 +88,14 @@ async def cmd_collect_prospects() -> None:
     """
     import browser_actions
 
-    config = load_config()
+    settings = load_config()
+    config.require_keys(settings, "target_companies", "titles")
     url = link_builder(
-        config["target_companies"],
-        config["titles"],
-        connected=config.get("connected", False),
+        settings["target_companies"],
+        settings["titles"],
+        connected=settings.get("connected", False),
     )
+    db_path = config.state_db_path(settings)
 
     async with async_playwright() as playwright:
         browser, context = await browser_actions.launch(playwright)
@@ -86,7 +107,7 @@ async def cmd_collect_prospects() -> None:
                 raise browser_actions.CheckpointError(
                     f"Checkpoint hit while loading {url}."
                 )
-            browser_actions.queue_users(await browser_actions.get_users(page))
+            browser_actions.queue_users(await browser_actions.get_users(page, db_path), db_path)
         finally:
             await browser.close()
 
@@ -100,9 +121,11 @@ async def cmd_message_connections(limit: int | None = None, dry_run: bool = Fals
     """
     import browser_actions
 
-    config = load_config()
-    keywords = config.get("connection_search_keywords", "Engineer")
-    message_template = config["message_template"]
+    settings = load_config()
+    config.require_keys(settings, "message_template")
+    keywords = settings.get("connection_search_keywords", config.DEFAULT_SEARCH_KEYWORDS)
+    message_template = settings["message_template"]
+    db_path = config.state_db_path(settings)
 
     async with async_playwright() as playwright:
         browser, context = await browser_actions.launch(playwright)
@@ -110,7 +133,7 @@ async def cmd_message_connections(limit: int | None = None, dry_run: bool = Fals
             page = await context.new_page()
             await browser_actions.assert_logged_in(page)
             await browser_actions.message_first_degree_matches(
-                page, keywords, message_template, limit=limit, dry_run=dry_run
+                page, keywords, message_template, db_path=db_path, limit=limit, dry_run=dry_run
             )
         finally:
             await browser.close()
@@ -122,13 +145,15 @@ async def cmd_connect_for_job(job_id: int, limit: int, send: bool) -> None:
     from jobs.settings import load_settings
 
     settings = load_settings()
-    daily_limit = load_config().get("daily_connection_limit", 10)
+    settings_cfg = load_config()
+    daily_limit = config.daily_connection_limit(settings_cfg)
+    db_path = config.state_db_path(settings_cfg)
     opener = store.connect if send else store.connect_copy
-    lock = connection_lock(store.DEFAULT_DB) if send else nullcontext(True)
+    lock = connection_lock(db_path) if send else nullcontext(True)
     with lock as held:
         if not held:
             raise RuntimeError("Another connection-request run is active.")
-        with closing(opener()) as conn:
+        with closing(opener(db_path)) as conn:
             await _connect_for_job(conn, job_id, limit, send, daily_limit, settings)
 
 
@@ -179,7 +204,7 @@ async def _connect_for_job(conn, job_id, limit, send, daily_limit, settings) -> 
                 if thread is None:
                     continue
                 if attempted:
-                    await asyncio.sleep(random.uniform(20, 60))
+                    await asyncio.sleep(_gap("action_gap_seconds"))
                 attempted = True
                 result = await browser_actions.send_connection_request(
                     page, person["profile_url"], confirm=True,
@@ -217,7 +242,7 @@ async def _find_referral_candidates(page, conn, job, target, settings) -> list[t
     async def search(url):
         nonlocal searched
         if searched:
-            await asyncio.sleep(random.uniform(3, 8))
+            await asyncio.sleep(_gap("search_gap_seconds"))
         searched = True
         for person in await browser_actions.search_people(page, url):
             kind = contacts.referral_kind(person, job, settings)
@@ -265,8 +290,9 @@ async def cmd_daily_sequence() -> None:
     print("\nDaily sequence complete.")
 
 
-# The daily stages use this cwd-relative path, so the job stages must match it.
-_STATE_DB = "state.db"
+# The job stages and the daily stages must use the same database: both resolve
+# it through config.state_db_path (env STATE_DB, config state_db_path, or the
+# repo-root state.db that jobs.store.DEFAULT_DB also points at).
 # Employer names that identify nobody to search for.
 _UNSEARCHABLE_EMPLOYER = re.compile(r"\b(stealth|confidential|undisclosed)\b", re.IGNORECASE)
 
@@ -324,7 +350,7 @@ def _search_linkedin_jobs(settings) -> None:
     from jobs import sync
 
     result = sync.run_sync(
-        settings, _STATE_DB, sources=[_linkedin_job_source(settings)], out=print,
+        settings, _state_db(), sources=[_linkedin_job_source(settings)], out=print,
     )
     if result["status"] == "skipped":
         raise RuntimeError("Another job sync is running. Nothing was sent.")
@@ -342,7 +368,8 @@ async def _find_people_for_jobs(settings, max_companies: int) -> None:
     from jobs import store
 
     connected = load_config().get("connected", False)
-    with closing(store.connect(_STATE_DB)) as conn:
+    state_db = _state_db()
+    with closing(store.connect(state_db)) as conn:
         searches = _plan_people_searches(conn, settings, connected, max_companies)
     if not searches:
         _describe_searches(searches)
@@ -355,15 +382,15 @@ async def _find_people_for_jobs(settings, max_companies: int) -> None:
             await browser_actions.assert_logged_in(page)
             for index, search in enumerate(searches):
                 if index:
-                    await asyncio.sleep(random.uniform(5, 15))
+                    await asyncio.sleep(_gap("company_gap_seconds"))
                 _describe_searches([search])
                 await page.goto(search["url"], wait_until="domcontentloaded")
                 browser_actions._assert_invite_session(page)
-                users = await browser_actions.get_users(page, _STATE_DB)
+                users = await browser_actions.get_users(page, state_db)
                 # get_users stops quietly on a checkpoint; this does not.
                 browser_actions._assert_invite_session(page)
-                browser_actions.queue_users(users, _STATE_DB)
-                with closing(store.connect(_STATE_DB)) as conn, store.transaction(conn):
+                browser_actions.queue_users(users, state_db)
+                with closing(store.connect(state_db)) as conn, store.transaction(conn):
                     keep_automatic(conn, [user["profile_url"] for user in users])
                     conn.execute(
                         "INSERT INTO source_runs (source, ran_at, ok, fetched, new_jobs) "
@@ -382,7 +409,7 @@ def cmd_job_sequence(max_companies: int = 5, dry_run: bool = False) -> None:
     settings = load_settings()
     if dry_run:
         connected = load_config().get("connected", False)
-        with closing(store.connect_copy(_STATE_DB)) as conn:
+        with closing(store.connect_copy(_state_db())) as conn:
             _describe_searches(
                 _plan_people_searches(conn, settings, connected, max_companies))
         print("Dry run: jobs already stored only. No browser opened, nothing sent.")
@@ -431,7 +458,7 @@ def _format_queue(rows) -> str:
 
 async def cmd_view_queue(statuses=None) -> None:
     """Print the local prospect database, optionally filtered by status."""
-    conn = get_conn(path="state.db")
+    conn = get_conn(path=_state_db())
     try:
         rows = list_prospects(conn, statuses)
     finally:

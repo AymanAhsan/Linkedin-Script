@@ -72,6 +72,9 @@ def settings(tmp_path):
     cfg = load_settings(tmp_path / "missing.json")
     cfg["resume_dir"] = str(tmp_path / "no-resumes")
     cfg["sender_name"] = "Sam"
+    cfg["graduation"] = "2027-12"
+    cfg["school_short"] = "CCNY"
+    cfg["college_names"] = ["CCNY", "City College of New York", "City College"]
     return cfg
 
 
@@ -903,7 +906,16 @@ def test_priority_flag_and_verified_policy_advice_in_the_card(settings, db):
 
 def cli(db, tmp_path, *argv, **inject):
     out = []
-    code = commands.main([*argv, "--db", str(db), "--config", str(tmp_path / "none.json")],
+    # The identity the tool used to default to, kept outside tmp_path so tests
+    # that snapshot tmp_path still see an untouched tree.
+    config_dir = tmp_path.with_name(tmp_path.name + "-cfg")
+    config_dir.mkdir(exist_ok=True)
+    config = config_dir / "identity.json"
+    config.write_text(json.dumps({
+        "graduation": "2027-12", "school_short": "CCNY",
+        "college_names": ["CCNY", "City College of New York", "City College"],
+    }), encoding="utf-8")
+    code = commands.main([*argv, "--db", str(db), "--config", str(config)],
                          out=out.append, **inject)
     return code, "\n".join(out)
 

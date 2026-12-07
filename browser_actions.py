@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlencode
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
+import config
 from cli import load_config
 from config import first_degree_search_url
 from db import (
@@ -40,12 +41,44 @@ from env_config import STORAGE_STATE
 
 # Pinned so every run presents the same device. Randomizing these per run is a
 # stronger signal than a boring stable fingerprint: real machines don't change
-# screen size or timezone daily.
-CONTEXT_KWARGS = {
-    "viewport": {"width": 1920, "height": 1080},
-    "locale": "en-US",
-    "timezone_id": "America/New_York",
+# screen size or timezone daily. Viewport, timezone and channel come from
+# config["browser"] (defaults below); they are read once per launch, never varied.
+#
+# LOCALE IS DELIBERATELY NOT CONFIGURABLE. Every LinkedIn selector in this file
+# matches English UI text ("Connect", "Send without a note", ...), so the page
+# must always render in English.
+LOCALE = "en-US"
+CONTEXT_KWARGS = {  # the defaults; context_kwargs() layers config["browser"] on top
+    "viewport": dict(config.DEFAULT_VIEWPORT),
+    "locale": LOCALE,
+    "timezone_id": config.DEFAULT_TIMEZONE,
 }
+
+
+def _browser_config() -> dict:
+    """config["browser"] settings. A missing config file means defaults, so
+    `login` works before config.json exists; an invalid one still errors."""
+    try:
+        return config.browser_settings(load_config())
+    except config.ConfigNotFoundError:
+        return config.browser_settings({})
+
+
+def context_kwargs() -> dict:
+    browser = _browser_config()
+    return {
+        "viewport": browser["viewport"],
+        "locale": LOCALE,
+        "timezone_id": browser["timezone_id"],
+    }
+
+
+def _gap(name: str) -> float:
+    """A jittered pause (seconds) from config["pacing"][name], never below its floor."""
+    try:
+        return config.jitter(load_config(), name)
+    except config.ConfigNotFoundError:
+        return config.jitter({}, name)
 
 # Drops the navigator.webdriver tell. Deliberately the only flag here —
 # --no-sandbox, --disable-web-security and friends are each fingerprintable in
@@ -84,12 +117,12 @@ async def launch(playwright, headless: bool = False):
         )
 
     browser = await playwright.chromium.launch(
-        channel="chrome",  # real Chrome, not Playwright's bundled Chromium
+        channel=_browser_config()["channel"],  # real Chrome (default), not bundled Chromium
         headless=headless,
         args=LAUNCH_ARGS,
     )
     context = await browser.new_context(
-        storage_state=str(STORAGE_STATE), **CONTEXT_KWARGS
+        storage_state=str(STORAGE_STATE), **context_kwargs()
     )
     return browser, context
 
@@ -117,9 +150,9 @@ async def save_login(playwright) -> None:
     scripted form fill.
     """
     browser = await playwright.chromium.launch(
-        channel="chrome", headless=False, args=LAUNCH_ARGS
+        channel=_browser_config()["channel"], headless=False, args=LAUNCH_ARGS
     )
-    context = await browser.new_context(**CONTEXT_KWARGS)
+    context = await browser.new_context(**context_kwargs())
     page = await context.new_page()
     await page.goto(LOGIN_URL)
 
@@ -179,7 +212,7 @@ def _dbg(msg: str) -> None:
 
 async def _dump_debug(page, tag: str) -> None:
     """Save a screenshot + HTML so an empty result can be inspected by eye."""
-    DEBUG_DIR.mkdir(exist_ok=True)
+    DEBUG_DIR.mkdir(parents=True, exist_ok=True)
     await page.screenshot(path=str(DEBUG_DIR / f"{tag}.png"))
     (DEBUG_DIR / f"{tag}.html").write_text(await page.content(), encoding="utf-8")
     _dbg(f"saved {DEBUG_DIR / tag}.png and .html")
@@ -266,7 +299,7 @@ async def _go_next_page(page) -> bool:
     return True
 
 
-async def get_users(page, db_path: str = "state.db") -> list[dict]:
+async def get_users(page, db_path: str | None = None) -> list[dict]:
     """Collect people from LinkedIn search results, paging until enough are found.
 
     Reads the target from config["find_users"]; when unset, only the current page
@@ -313,7 +346,7 @@ async def get_users(page, db_path: str = "state.db") -> list[dict]:
             break
 
         page_no += 1
-        await asyncio.sleep(random.uniform(2.0, 5.0))
+        await asyncio.sleep(_gap("page_gap_seconds"))
 
     users = list(collected.values())
     if target is not None:
@@ -328,7 +361,7 @@ async def get_users(page, db_path: str = "state.db") -> list[dict]:
         )
     return users
 
-def queue_users(users: list[dict], db_path: str = "state.db") -> None:
+def queue_users(users: list[dict], db_path: str | None = None) -> None:
     """Add scraped users to the prospect queue (duplicates by URL are ignored)."""
     prospects = [
         (
@@ -416,7 +449,9 @@ async def get_connections(
     # The infinite-scroll trigger only fires once the mouse has actually been
     # placed over the page; a wheel event at Playwright's default (0, 0) is
     # silently ignored, unlike a real user's cursor which is never there.
-    await page.mouse.move(640, 400)
+    viewport = page.viewport_size or config.DEFAULT_VIEWPORT
+    # (640, 400) on the default 1920x1080 viewport, scaled for any other.
+    await page.mouse.move(viewport["width"] // 3, viewport["height"] * 10 // 27)
 
     collected: dict[str, dict] = {}
 
@@ -865,11 +900,12 @@ async def send_connection_request(page, profile_url: str, message: str = "",
     return "sent"
 
 
-async def connect_users(page, users: list[dict]) -> None:
+async def connect_users(page, users: list[dict], db_path: str | None = None) -> None:
     """Send connection requests for the general prospect queue."""
+    extra = (db_path,) if db_path else ()  # () keeps the default database
     for n, user in enumerate(users):
         if n:
-            await asyncio.sleep(random.uniform(20, 60))
+            await asyncio.sleep(_gap("action_gap_seconds"))
 
         profile_url = user["profile_url"]
         result = await send_connection_request(page, profile_url, user.get("message", ""))
@@ -877,11 +913,11 @@ async def connect_users(page, users: list[dict]) -> None:
             print(f"Could not send a connection request to {profile_url}")
             continue
         if result == "email_required":
-            mark_email_required(user["id"])
+            mark_email_required(user["id"], *extra)
             print(f"Blacklisted, email required to connect: {profile_url}")
             continue
 
-        mark_connection_sent(user["id"])
+        mark_connection_sent(user["id"], *extra)
         if result == "pending":
             print(f"Connection request already pending for {profile_url}")
         else:
@@ -955,10 +991,7 @@ async def _current_position(page) -> tuple[str, str] | None:
 
 def build_message(template: str, first_name: str, company: str, role: str) -> str:
     """Fill the follow-up template. {article} is "an"/"a" to match the role."""
-    article = "an" if role[:1].lower() in "aeiou" else "a"
-    return template.format(
-        first_name=first_name, company=company, role=role, article=article
-    )
+    return config.render_message(template, first_name=first_name, company=company, role=role)
 
 
 async def _find_message(page):
@@ -1040,18 +1073,21 @@ async def _not_first_degree_state(page):
     return None
 
 
-async def message_users(page, users: list[dict], message_template: str) -> None:
+async def message_users(
+    page, users: list[dict], message_template: str, db_path: str | None = None
+) -> None:
     """Send the one personalized follow-up message to each connected user.
 
     The caller supplies the already-open page so messages reuse the current
     browser/context. Each user is a dict with keys 'id', 'name', 'profile_url'.
     Browser lifetime is owned by the caller.
     """
+    extra = (db_path,) if db_path else ()  # () keeps the default database
     for n, user in enumerate(users):
         profile_url = user["profile_url"]
 
         if n:
-            await asyncio.sleep(random.uniform(20, 60))
+            await asyncio.sleep(_gap("action_gap_seconds"))
 
         await page.goto(profile_url, wait_until="domcontentloaded")
 
@@ -1063,11 +1099,11 @@ async def message_users(page, users: list[dict], message_template: str) -> None:
         not_connected = await _not_first_degree_state(page)
         if not_connected == "pending":
             print(f"Skipping {profile_url}: invite still pending, not connected")
-            mark_not_connected_pending(user["id"])
+            mark_not_connected_pending(user["id"], *extra)
             continue
         if not_connected == "not_connected":
             print(f"Skipping {profile_url}: not connected (Connect offered); requeued")
-            mark_not_connected_requeue(user["id"])
+            mark_not_connected_requeue(user["id"], *extra)
             continue
 
         position = await _current_position(page)
@@ -1077,7 +1113,7 @@ async def message_users(page, users: list[dict], message_template: str) -> None:
             continue
         company, role = position
         first_name = user["name"].split()[0]
-        message = build_message(message_template, first_name, company, role)
+        message = config.render_message(message_template, first_name=first_name, company=company, role=role)
 
         # The compose overlay is rendered in an open shadow root (a site-wide
         # messaging widget); Playwright locators pierce it transparently, same as
@@ -1094,7 +1130,7 @@ async def message_users(page, users: list[dict], message_template: str) -> None:
             print(f"Could not send message for {profile_url}")
             continue
 
-        mark_messaged(user["id"], company)
+        mark_messaged(user["id"], company, *extra)
         print(f"Sent message to {profile_url}")
 
 
@@ -1129,7 +1165,7 @@ async def message_first_degree_matches(
     keywords: str,
     message_template: str,
     daily_limit: int | None = None,
-    db_path: str = "state.db",
+    db_path: str | None = None,
     limit: int | None = None,
     dry_run: bool = False,
 ) -> None:
@@ -1155,7 +1191,7 @@ async def message_first_degree_matches(
     against real threads before trusting it to actually send.
     """
     if daily_limit is None:
-        daily_limit = load_config().get("daily_message_limit", 5)
+        daily_limit = config.daily_message_limit(load_config())
 
     url = first_degree_search_url(keywords)
     await page.goto(url, wait_until="domcontentloaded")
@@ -1186,7 +1222,7 @@ async def message_first_degree_matches(
         profile_url = row["profile_url"]
 
         if n:
-            await asyncio.sleep(random.uniform(20, 60))
+            await asyncio.sleep(_gap("action_gap_seconds"))
 
         await page.goto(profile_url, wait_until="domcontentloaded")
         if _is_checkpoint(page.url):
@@ -1209,7 +1245,7 @@ async def message_first_degree_matches(
         if has_conversation:
             print(f"Already have a conversation with {user['name']} -- skipping")
             if not dry_run:
-                mark_messaged(row["id"], company="")
+                mark_messaged(row["id"], company="", db_path=db_path)
             continue
 
         position = await _current_position(page)
@@ -1219,7 +1255,7 @@ async def message_first_degree_matches(
             continue
         company, role = position
         first_name = user["name"].split()[0]
-        message = build_message(message_template, first_name, company, role)
+        message = config.render_message(message_template, first_name=first_name, company=company, role=role)
 
         if dry_run:
             print(f"{tag}would send to {user['name']} ({profile_url}):\n  {message!r}")
@@ -1232,12 +1268,12 @@ async def message_first_degree_matches(
             print(f"Could not send message for {profile_url}")
             continue
 
-        mark_messaged(row["id"], company)
+        mark_messaged(row["id"], company, db_path=db_path)
         print(f"Sent first message to {profile_url}")
 
 
 async def run(
-    playwright, url: str, users: list[dict] | None = None
+    playwright, url: str, users: list[dict] | None = None, db_path: str | None = None
 ) -> None:
     """Open `url` with the saved session and hold the window open."""
     browser, context = await launch(playwright)
@@ -1252,13 +1288,13 @@ async def run(
 
         # Reuse the page opened for search; connect_users does not launch or
         # close a browser of its own.
-        users = await get_users(page)
-        queue_users(users)
+        users = await get_users(page, db_path)
+        queue_users(users, db_path)
 
         print("Would you like to continue the sequence? (y/n): ", end="")
         choice = await asyncio.to_thread(input)
         if choice.lower() == "y":
-            await find_queued_prospects()
+            await find_queued_prospects(db_path)
         else:
             print("Sequence aborted. You can run the 'continue' command later to connect with queued users.")
         await asyncio.Event().wait()

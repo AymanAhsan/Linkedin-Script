@@ -7,25 +7,11 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PATH = REPO_ROOT / "jobs_config.json"
 
-DEFAULT_RESUME_DIR = "~/OneDrive/Documents/ChatGPT/internship/Tailored Resumes"
-
-_RESUME_NAMES = {
-    "backend": "Backend_SWE",
-    "product": "Product_Engineer",
-    "applied_ai": "Applied_AI_Engineer",
-    "developer_tools": "Developer_Tools_DevEx",
-    "platform": "Platform_Infrastructure",
-    "security": "Security_Engineering",
-    "ml": "ML_Engineering",
-}
-RESUME_FILES = {
-    family: f"Ayman_Ahsan_{name}_Resume.docx" for family, name in _RESUME_NAMES.items()
-}
-RESUME_FILES["general"] = RESUME_FILES["backend"]
-
 DEFAULTS = {
-    "graduation": "2027-12",
-    "College_names": ["CCNY", "City College of New York", "City College"],
+    # Identity: empty by default, so drafts stay generic until jobs_config.json
+    # says who is writing. graduation is "YYYY-MM"; None skips the graduation rules.
+    "graduation": None,
+    "college_names": [],
     "filters": {
         "role_families": [
             "backend", "platform", "developer_tools", "product",
@@ -36,7 +22,7 @@ DEFAULTS = {
         "workplace": [],
         "max_age_days": 45,
         "title_include": [],
-        "title_exclude": ["high school"],
+        "title_exclude": [],
     },
     "high_fit_score": 70,
     "urgency": {
@@ -44,7 +30,7 @@ DEFAULTS = {
         "fresh_posting_days": 3,
         "fast_moving_companies": [],
     },
-    "company_aliases": {"Citigroup": "Citi"},
+    "company_aliases": {},
     "sources": {
         "greenhouse": [],
         "lever": [],
@@ -57,20 +43,13 @@ DEFAULTS = {
         },
     },
     "watchlist": [],
-    "resume_dir": DEFAULT_RESUME_DIR,
-    "resumes": RESUME_FILES,
-    "projects": {
-        "backend": "DocFi",
-        "platform": "DocFi",
-        "developer_tools": "CodeRelay",
-        "security": "Scanity",
-        "applied_ai": "Scanity",
-        "product": None,
-        "ml": None,
-        "general": "DocFi",
-    },
-    "sender_name": "Ayman",
-    "school_short": "CCNY",
+    "resume_dir": "",
+    "resumes": {},
+    "projects": {},
+    "sender_name": "",
+    "school_short": "",
+    # Optional message wording overrides; see jobs/drafts.py for the keys.
+    "templates": {},
     "connection_note_limit": 300,
     "follow_up_days": 7,
     "notify": {"enabled": True},
@@ -137,4 +116,27 @@ def load_settings(path=None) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("jobs_config.json must contain a JSON object")
     _reject_stray_wildcards(raw)
-    return _merge(DEFAULTS, raw)
+    merged = _merge(DEFAULTS, raw)
+    # "College_names" is the legacy spelling of "college_names". Whichever the
+    # file supplies wins; the canonical key is the only one downstream sees.
+    legacy = merged.pop("College_names", None)
+    if "college_names" not in raw and legacy is not None:
+        merged["college_names"] = legacy
+    return merged
+
+
+def college_names(settings: dict) -> list[str]:
+    """Configured college names, accepting the legacy "College_names" spelling."""
+    names = settings.get("college_names")
+    if not names:
+        names = settings.get("College_names")
+    return [n for n in (names or []) if n]
+
+
+def school_label(settings: dict) -> str:
+    """Short school name for messages: school_short, else the first college name."""
+    short = (settings.get("school_short") or "").strip()
+    if short:
+        return short
+    names = college_names(settings)
+    return names[0] if names else ""

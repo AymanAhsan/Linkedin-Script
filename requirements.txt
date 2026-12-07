@@ -1,0 +1,4 @@
+# Runtime and test dependencies (Python 3.13+). Install with: python -m pip install -r requirements.txt
+playwright
+python-dotenv
+pytest

@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import db as legacy_db
 
 from .models import company_key
+from .settings import college_names, school_label
 from .store import now_iso, transaction
 
 REL_RANK = {"messaged": 3, "connected": 2, "pending": 1, "never": 0}
@@ -123,7 +124,7 @@ def _upsert_fact(conn, prospect_id, ck, company, source, kind, ccny):
 def refresh_facts(conn, settings) -> None:
     """Derive employer facts from headlines and the old search company. Idempotent."""
     aliases = settings.get("company_aliases")
-    ccny_names = [n.casefold() for n in settings.get("College_names", [])]
+    ccny_names = [n.casefold() for n in college_names(settings)]
     rows = conn.execute("SELECT id, company, title FROM prospects").fetchall()
     with transaction(conn):
         for row in rows:
@@ -241,11 +242,13 @@ def company_contacts(conn, ck: str, include_closed: bool = False) -> list[dict]:
     return people
 
 
-def _reason(person: dict) -> str:
+def _reason(person: dict, settings: dict) -> str:
     bits = ["verified employer" if person["verified"] else f"employer from {person['source']}"]
     bits.append(person["relationship"] if person["relationship"] != "never" else "not contacted yet")
     if person["ccny"]:
-        bits.append("CCNY")
+        school = school_label(settings)
+        if school:
+            bits.append(school)
     if person["mutual"]:
         bits.append(f"mutual: {person['mutual']}")
     return ", ".join(bits)
@@ -287,7 +290,7 @@ def rank_contacts(conn, job_row, settings) -> dict:
     ):
         if person:
             person = {k: v for k, v in person.items() if k != "_row"}
-            person["reason"] = _reason(person)
+            person["reason"] = _reason(person, settings)
             result[role] = person
     return result
 
@@ -314,12 +317,14 @@ def search_links(company: str, role_family: str | None, settings,
         return "https://www.linkedin.com/search/results/people/?" + urlencode({"keywords": keywords})
 
     title = search_title(role_family)
-    ccny =(settings.get("College_names") or ["CCNY"])[0]
+    names = college_names(settings)
+    school = names[0] if names else school_label(settings)
     links = [(f"{title.title()}s at {company}", url(f'"{company}" {title}'))]
     if title != "software engineer":
         links.append((f"Software engineers at {company}", url(f'"{company}" software engineer')))
     if employees_only:
         return links
-    links.append((f"{ccny} alumni at {company}", url(f'"{company}" {ccny}')))
+    if school:
+        links.append((f"{school} alumni at {company}", url(f'"{company}" {school}')))
     links.append(recruiter_search_link(company, "new_grad"))
     return links

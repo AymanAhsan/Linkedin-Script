@@ -67,7 +67,10 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text or "") if s.strip()]
 
 
-def _parse_grad(value: str) -> tuple[int, int]:
+def _parse_grad(value: str | None) -> tuple[int, int] | None:
+    """(year, month) from "YYYY-MM"; None when no graduation date is configured."""
+    if not value:
+        return None
     year, month = value.split("-")
     return int(year), int(month)
 
@@ -172,7 +175,7 @@ def _age_days(posted_at: str | None, now: datetime) -> int | None:
 def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> FilterResult:
     now = now or datetime.now()
     rules = settings.get("filters", {})
-    grad = _parse_grad(settings.get("graduation", "2027-12"))
+    grad = _parse_grad(settings.get("graduation"))
     title, description = job.title or "", job.description or ""
     reasons: list[str] = []
     rejected = False
@@ -219,7 +222,9 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
     if degree:
         reject("requires an advanced degree")
 
-    statement = _grad_statement(f"{title}\n{description}")
+    # Without a configured graduation date there is nothing to compare against,
+    # so the graduation rules are skipped rather than guessed.
+    statement = _grad_statement(f"{title}\n{description}") if grad else None
     if statement:
         low, dates = statement
         if _covers(low, dates, grad):
@@ -227,7 +232,7 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
         else:
             reject("stated graduation window excludes the configured graduation date")
 
-    if level == "internship":
+    if grad and level == "internship":
         title_years = [int(y) for y in re.findall(r"\b(20\d\d)\b", title)]
         summers = [int(y) for y in re.findall(r"summer\s*(?:of\s*)?(20\d\d)", description, re.I)]
         years_named = title_years or summers
@@ -260,7 +265,7 @@ def evaluate(job: JobPosting, settings: dict, now: datetime | None = None) -> Fi
             unclear.append("level not determinable without a description")
     elif level is None and not any_level:
         reject("no internship or early-career signal in the posting")
-    if not statement and not rejected:
+    if grad and not statement and not rejected:
         unclear.append("no graduation statement")
     reasons.extend(f"Unclear: {item}" for item in unclear)
 

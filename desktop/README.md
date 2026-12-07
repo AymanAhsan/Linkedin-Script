@@ -7,8 +7,9 @@ launch.
 
 ## Open the Windows build
 
-Extract the distribution ZIP into a folder and start `Outreach Desk.exe`.
-Keep the extracted files beside the executable. In **Settings**, choose the
+Build the app with `npm run package` (see below). It writes an unpacked Windows x64
+app folder under `desktop/dist`; there is no installer or ZIP. Start `Outreach Desk.exe`
+from inside that folder and keep the packaged files together. In **Settings**, choose the
 checkout that contains `cli.py` and `jobs/commands.py`. The app uses `python` on
 PATH by default. To use a virtual environment, choose its `python.exe` in
 **Settings**.

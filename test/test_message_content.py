@@ -149,11 +149,11 @@ def test_load_config_decodes_utf8_not_cp1252(tmp_path):
         .encode("utf-8")
     )
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", "PYTHONIOENCODING")}
+    env["CONFIG_PATH"] = str(tmp_path / "config.json")
     code = (
-        "import sys, json, cli; sys.path.insert(0, %r); "
-        "cli.__file__ = %r; "
+        "import sys, json; sys.path.insert(0, %r); import cli; "
         "print(json.dumps(cli.load_config()['message_template']))"
-    ) % (str(REPO), str(tmp_path / "cli.py"))
+    ) % (str(REPO),)
     out = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", code],
         cwd=REPO, env=env, capture_output=True, text=True, encoding="utf-8",

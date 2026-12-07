@@ -6,6 +6,8 @@ message by hand; the draft text goes to the clipboard for pasting into LinkedIn.
 
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,6 +243,29 @@ def safe_urls(urls) -> list[str]:
     return ok
 
 
+def clipboard_command() -> list[str] | None:
+    """The clipboard program for this platform, or None when there is none."""
+    if sys.platform == "win32":
+        return ["clip.exe"]
+    if sys.platform == "darwin":
+        return ["pbcopy"] if shutil.which("pbcopy") else None
+    for command in (["wl-copy"], ["xclip", "-selection", "clipboard"]):
+        if shutil.which(command[0]):
+            return command
+    return None
+
+
+def editor_command() -> list[str] | None:
+    """$VISUAL or $EDITOR when set, else notepad.exe on Windows, else None."""
+    for variable in ("VISUAL", "EDITOR"):
+        value = os.environ.get(variable, "").strip()
+        if value:
+            return shlex.split(value) if os.name != "nt" else value.split()
+    if sys.platform == "win32":
+        return ["notepad.exe"]
+    return None
+
+
 class SystemIO:
     """Keyboard, clipboard, browser and editor for a real terminal."""
 
@@ -265,9 +290,15 @@ class SystemIO:
     def line(self, prompt: str) -> str:
         return input(prompt)
 
-    def copy(self, text: str) -> None:
-        subprocess.run(["clip.exe"], input=b"\xff\xfe" + text.encode("utf-16-le"),
-                       check=True, timeout=15)
+    def copy(self, text: str) -> bool:
+        """True when copied; False when no clipboard program exists (caller prints the text)."""
+        command = clipboard_command()
+        if command is None:
+            return False
+        data = (b"\xff\xfe" + text.encode("utf-16-le") if command[0] == "clip.exe"
+                else text.encode("utf-8"))
+        subprocess.run(command, input=data, check=True, timeout=15)
+        return True
 
     def open_urls(self, urls) -> None:
         for url in safe_urls(urls):
@@ -279,10 +310,13 @@ class SystemIO:
             with os.fdopen(handle, "w", encoding="utf-8-sig") as file:
                 file.write(text)
             try:
-                subprocess.run(["notepad.exe", path], check=True)
+                command = editor_command()
+                if command is None:
+                    raise OSError("no editor available")
+                subprocess.run([*command, path], check=True)
                 with open(path, encoding="utf-8-sig") as file:
                     return file.read()
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 return self.line("New text (one line, blank to keep): ") or None
         finally:
             try:
@@ -333,8 +367,12 @@ def _act(conn, settings, io, out, card, item, now) -> str:
             io.open_urls(urls)
         elif key == "c" and draft:
             try:
-                io.copy(draft["body"])
-                out("  copied to the clipboard")
+                if io.copy(draft["body"]) is False:
+                    out("  no clipboard program found; copy the draft text below:")
+                    for part in draft["body"].splitlines():
+                        out("      " + part)
+                else:
+                    out("  copied to the clipboard")
             except Exception as exc:
                 out(f"  copy failed ({type(exc).__name__})")
         elif key == "e" and draft:
