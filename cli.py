@@ -30,7 +30,9 @@ from db import (
 
 
 def load_config() -> dict:
-    with open(Path(__file__).with_name("config.json")) as f:
+    # Explicit UTF-8: the Windows default (cp1252) turns an em dash in the
+    # message template into "â€”" in the text that gets sent.
+    with open(Path(__file__).with_name("config.json"), encoding="utf-8") as f:
         return json.load(f)
 
 

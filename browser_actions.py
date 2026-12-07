@@ -888,26 +888,77 @@ async def connect_users(page, users: list[dict]) -> None:
             print(f"Sent connection request to {profile_url}")
 
 
-_COMPANY_CHIP = 'main a[href*="/company/"]'
 _MESSAGE_TEXT = re.compile(r"^Message$")
 _COMPOSE_BOX = ".msg-form__contenteditable"
 
+# The first /company/ link in <main> is NOT the person's employer: it is often a
+# post in the Activity section (a saved profile showed "ControlPlane" there for
+# someone who works at Apollo). The Experience section is the source of truth,
+# so we read its first entry's paragraphs and parse the current role from them.
+_EXPERIENCE_HEADING = re.compile(r"^Experience$")
+_EXPERIENCE_PARAGRAPHS_JS = """
+() => {
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const h = [...document.querySelectorAll('main h2')]
+    .find(e => clean(e.innerText) === 'Experience');
+  if (!h) return null;
+  let box = h.closest('section') || h.parentElement;
+  while (box && box.tagName !== 'MAIN' && box.querySelectorAll('p').length < 3) {
+    box = box.parentElement;
+  }
+  if (!box) return null;
+  return [...box.querySelectorAll('p')].map(p => clean(p.innerText))
+    .filter(Boolean).slice(0, 10);
+}
+"""
+_PRESENT_DATES = re.compile(r"\d{4}\s*[-–]\s*Present\b")
+_DURATION = re.compile(r"\b\d+\s+(?:yrs?|mos?)\b")
 
-async def _current_company(page) -> str:
-    """Scrape the profile top card's "current company" chip.
 
-    This is a distinct, structured element (aria-label "View company: <Name>"),
-    unlike the free-text headline where company isn't cleanly separable. It's
-    always the first `/company/` link in DOM order -- later ones belong to the
-    Experience section further down the page.
+def parse_current_position(paragraphs: list[str]) -> tuple[str, str] | None:
+    """Return (company, role) for the first Experience entry, or None.
+
+    Handles both layouts LinkedIn uses:
+      single role   -> title / "Company . Full-time" / "Mar 2026 - Present"
+      grouped roles -> Company / "Full-time . 3 yrs" / title / "Mar 2026 - Present"
+    Only a role dated "... - Present" in the top entry counts: if the newest
+    entry has ended, the person is between jobs and we return None rather than
+    guess from an older one.
     """
-    chip = page.locator(_COMPANY_CHIP).first
-    if not await chip.count():
-        return ""
-    label = await chip.get_attribute("aria-label")
-    if label and label.startswith("View company: "):
-        return label[len("View company: "):]
-    return (await chip.inner_text()).strip()
+    texts = [t.strip() for t in paragraphs if t and t.strip()]
+    dated = next(
+        (i for i, t in enumerate(texts[:6]) if _PRESENT_DATES.search(t)), None
+    )
+    if dated is None or dated < 2:
+        return None
+    if dated >= 3 and _DURATION.search(texts[dated - 2]):
+        role, company = texts[dated - 1], texts[dated - 3]
+    else:
+        role, company = texts[dated - 2], texts[dated - 1]
+    company = company.split(" · ")[0].strip()
+    role = role.strip()
+    if not company or not role:
+        return None
+    return company, role
+
+
+async def _current_position(page) -> tuple[str, str] | None:
+    """Scrape (company, role) from the live Experience section, or None."""
+    heading = page.locator("main h2", has_text=_EXPERIENCE_HEADING).first
+    try:
+        await heading.wait_for(state="attached", timeout=10000)
+    except PlaywrightTimeoutError:
+        return None
+    paragraphs = await page.evaluate(_EXPERIENCE_PARAGRAPHS_JS)
+    return parse_current_position(paragraphs or [])
+
+
+def build_message(template: str, first_name: str, company: str, role: str) -> str:
+    """Fill the follow-up template. {article} is "an"/"a" to match the role."""
+    article = "an" if role[:1].lower() in "aeiou" else "a"
+    return template.format(
+        first_name=first_name, company=company, role=role, article=article
+    )
 
 
 async def _find_message(page):
@@ -1019,9 +1070,14 @@ async def message_users(page, users: list[dict], message_template: str) -> None:
             mark_not_connected_requeue(user["id"])
             continue
 
-        company = await _current_company(page)
+        position = await _current_position(page)
+        if position is None:
+            print(f"Skipping {profile_url}: could not read a current role; not messaged")
+            await _dump_debug(page, "current_position_not_found")
+            continue
+        company, role = position
         first_name = user["name"].split()[0]
-        message = message_template.format(first_name=first_name, company=company)
+        message = build_message(message_template, first_name, company, role)
 
         # The compose overlay is rendered in an open shadow root (a site-wide
         # messaging widget); Playwright locators pierce it transparently, same as
@@ -1156,9 +1212,14 @@ async def message_first_degree_matches(
                 mark_messaged(row["id"], company="")
             continue
 
-        company = await _current_company(page)
+        position = await _current_position(page)
+        if position is None:
+            print(f"Skipping {profile_url}: could not read a current role; not messaged")
+            await _dump_debug(page, "current_position_not_found")
+            continue
+        company, role = position
         first_name = user["name"].split()[0]
-        message = message_template.format(first_name=first_name, company=company)
+        message = build_message(message_template, first_name, company, role)
 
         if dry_run:
             print(f"{tag}would send to {user['name']} ({profile_url}):\n  {message!r}")

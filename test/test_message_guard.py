@@ -18,6 +18,10 @@ import db
 from test_connection_actions import profile_html
 
 URL = "https://example.test/in/test-person/"
+EXPERIENCE = (
+    "<section><h2>Experience</h2><ul><li><p>Software Engineer</p>"
+    "<p>Acme · Full-time</p><p>Jan 2025 - Present · 1 yr</p></li></ul></section>"
+)
 OLD = (datetime.now() - timedelta(days=5)).isoformat()
 
 
@@ -71,7 +75,7 @@ def run_message_users(tmp_path, monkeypatch, body, prospect_id, db_path):
             try:
                 page = await browser.new_page()
                 await page.route("**/*", lambda route: route.fulfill(
-                    content_type="text/html", body=body,
+                    content_type="text/html; charset=utf-8", body=body,
                 ))
                 await browser_actions.message_users(
                     page,
@@ -130,7 +134,9 @@ def test_connect_with_message_button_is_requeued(tmp_path, monkeypatch, capsys):
 def test_connected_profile_proceeds_to_thread(tmp_path, monkeypatch):
     db_path = str(tmp_path / "state.db")
     pid = seed(db_path)
-    body = profile_html('<a>Message</a>', show_more=False)
+    body = profile_html('<a>Message</a>', show_more=False).replace(
+        "</main>", EXPERIENCE + "</main>"
+    )
     calls = run_message_users(tmp_path, monkeypatch, body, pid, db_path)
 
     assert calls["thread"] == 1
@@ -183,3 +189,14 @@ def test_demoted_rows_rejoin_the_right_queues(tmp_path):
         assert db.select_prospects_to_message(conn, 10, 2) == []
     finally:
         conn.close()
+
+
+def test_connected_profile_without_current_role_is_not_messaged(tmp_path, monkeypatch, capsys):
+    db_path = str(tmp_path / "state.db")
+    pid = seed(db_path)
+    body = profile_html('<a>Message</a>', show_more=False)
+    calls = run_message_users(tmp_path, monkeypatch, body, pid, db_path)
+
+    assert calls == {"thread": 0, "marked": 0}
+    assert row(db_path)["status"] == "connected"
+    assert "could not read a current role" in capsys.readouterr().out
