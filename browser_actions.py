@@ -32,6 +32,8 @@ from db import (
     mark_connection_sent,
     mark_email_required,
     mark_messaged,
+    mark_not_connected_pending,
+    mark_not_connected_requeue,
     profile_key,
     select_first_degree_targets,
 )
@@ -922,26 +924,74 @@ async def connect_users(page, users: list[dict], db_path: str | None = None) -> 
             print(f"Sent connection request to {profile_url}")
 
 
-_COMPANY_CHIP = 'main a[href*="/company/"]'
 _MESSAGE_TEXT = re.compile(r"^Message$")
 _COMPOSE_BOX = ".msg-form__contenteditable"
 
+# The first /company/ link in <main> is NOT the person's employer: it is often a
+# post in the Activity section (a saved profile showed "ControlPlane" there for
+# someone who works at Apollo). The Experience section is the source of truth,
+# so we read its first entry's paragraphs and parse the current role from them.
+_EXPERIENCE_HEADING = re.compile(r"^Experience$")
+_EXPERIENCE_PARAGRAPHS_JS = """
+() => {
+  const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+  const h = [...document.querySelectorAll('main h2')]
+    .find(e => clean(e.innerText) === 'Experience');
+  if (!h) return null;
+  let box = h.closest('section') || h.parentElement;
+  while (box && box.tagName !== 'MAIN' && box.querySelectorAll('p').length < 3) {
+    box = box.parentElement;
+  }
+  if (!box) return null;
+  return [...box.querySelectorAll('p')].map(p => clean(p.innerText))
+    .filter(Boolean).slice(0, 10);
+}
+"""
+_PRESENT_DATES = re.compile(r"\d{4}\s*[-–]\s*Present\b")
+_DURATION = re.compile(r"\b\d+\s+(?:yrs?|mos?)\b")
 
-async def _current_company(page) -> str:
-    """Scrape the profile top card's "current company" chip.
 
-    This is a distinct, structured element (aria-label "View company: <Name>"),
-    unlike the free-text headline where company isn't cleanly separable. It's
-    always the first `/company/` link in DOM order -- later ones belong to the
-    Experience section further down the page.
+def parse_current_position(paragraphs: list[str]) -> tuple[str, str] | None:
+    """Return (company, role) for the first Experience entry, or None.
+
+    Handles both layouts LinkedIn uses:
+      single role   -> title / "Company . Full-time" / "Mar 2026 - Present"
+      grouped roles -> Company / "Full-time . 3 yrs" / title / "Mar 2026 - Present"
+    Only a role dated "... - Present" in the top entry counts: if the newest
+    entry has ended, the person is between jobs and we return None rather than
+    guess from an older one.
     """
-    chip = page.locator(_COMPANY_CHIP).first
-    if not await chip.count():
-        return ""
-    label = await chip.get_attribute("aria-label")
-    if label and label.startswith("View company: "):
-        return label[len("View company: "):]
-    return (await chip.inner_text()).strip()
+    texts = [t.strip() for t in paragraphs if t and t.strip()]
+    dated = next(
+        (i for i, t in enumerate(texts[:6]) if _PRESENT_DATES.search(t)), None
+    )
+    if dated is None or dated < 2:
+        return None
+    if dated >= 3 and _DURATION.search(texts[dated - 2]):
+        role, company = texts[dated - 1], texts[dated - 3]
+    else:
+        role, company = texts[dated - 2], texts[dated - 1]
+    company = company.split(" · ")[0].strip()
+    role = role.strip()
+    if not company or not role:
+        return None
+    return company, role
+
+
+async def _current_position(page) -> tuple[str, str] | None:
+    """Scrape (company, role) from the live Experience section, or None."""
+    heading = page.locator("main h2", has_text=_EXPERIENCE_HEADING).first
+    try:
+        await heading.wait_for(state="attached", timeout=10000)
+    except PlaywrightTimeoutError:
+        return None
+    paragraphs = await page.evaluate(_EXPERIENCE_PARAGRAPHS_JS)
+    return parse_current_position(paragraphs or [])
+
+
+def build_message(template: str, first_name: str, company: str, role: str) -> str:
+    """Fill the follow-up template. {article} is "an"/"a" to match the role."""
+    return config.render_message(template, first_name=first_name, company=company, role=role)
 
 
 async def _find_message(page):
@@ -986,6 +1036,43 @@ async def _open_message_thread(page):
     return None
 
 
+async def _not_first_degree_state(page):
+    """On a loaded profile, report whether the viewer is NOT 1st-degree connected.
+
+    Returns "pending" (invite outstanding), "not_connected" (inline Connect
+    offered) or None (looks connected, or undeterminable). Read-only: never
+    opens the More menu. Message can hydrate before Pending, so after Message
+    shows we give Pending/Connect one more short chance before concluding.
+    """
+    top_card = page.locator(_PROFILE_TOP_CARD).first
+    controls = _profile_connection_controls(page)
+    pending = _pending_connection_control(controls)
+    inline = controls.filter(has_text=re.compile(r"^\s*Connect\s*$")).or_(
+        controls.and_(top_card.locator(
+            '[componentkey^="ConnectButton"][componentkey$="_connect"], '
+            '[aria-label^="Invite "][aria-label$=" to connect"]'
+        ))
+    )
+    message = controls.filter(has_text=re.compile(r"^\s*Message\s*$"))
+    relationship = pending.or_(inline)
+
+    try:
+        await relationship.or_(message).first.wait_for(state="visible", timeout=10000)
+    except PlaywrightTimeoutError:
+        return None
+    if not await relationship.count():
+        try:
+            await relationship.first.wait_for(state="visible", timeout=2000)
+        except PlaywrightTimeoutError:
+            return None
+
+    if await pending.count():
+        return "pending"
+    if await inline.count():
+        return "not_connected"
+    return None
+
+
 async def message_users(
     page, users: list[dict], message_template: str, db_path: str | None = None
 ) -> None:
@@ -1007,9 +1094,26 @@ async def message_users(
         if _is_checkpoint(page.url):
             raise CheckpointError(f"Checkpoint hit while loading {profile_url}.")
 
-        company = await _current_company(page)
+        # Stored status can be stale (old rows marked connected at invite
+        # time). Trust the live profile: never message a non-connection.
+        not_connected = await _not_first_degree_state(page)
+        if not_connected == "pending":
+            print(f"Skipping {profile_url}: invite still pending, not connected")
+            mark_not_connected_pending(user["id"], *extra)
+            continue
+        if not_connected == "not_connected":
+            print(f"Skipping {profile_url}: not connected (Connect offered); requeued")
+            mark_not_connected_requeue(user["id"], *extra)
+            continue
+
+        position = await _current_position(page)
+        if position is None:
+            print(f"Skipping {profile_url}: could not read a current role; not messaged")
+            await _dump_debug(page, "current_position_not_found")
+            continue
+        company, role = position
         first_name = user["name"].split()[0]
-        message = config.render_message(message_template, first_name=first_name, company=company)
+        message = config.render_message(message_template, first_name=first_name, company=company, role=role)
 
         # The compose overlay is rendered in an open shadow root (a site-wide
         # messaging widget); Playwright locators pierce it transparently, same as
@@ -1144,9 +1248,14 @@ async def message_first_degree_matches(
                 mark_messaged(row["id"], company="", db_path=db_path)
             continue
 
-        company = await _current_company(page)
+        position = await _current_position(page)
+        if position is None:
+            print(f"Skipping {profile_url}: could not read a current role; not messaged")
+            await _dump_debug(page, "current_position_not_found")
+            continue
+        company, role = position
         first_name = user["name"].split()[0]
-        message = config.render_message(message_template, first_name=first_name, company=company)
+        message = config.render_message(message_template, first_name=first_name, company=company, role=role)
 
         if dry_run:
             print(f"{tag}would send to {user['name']} ({profile_url}):\n  {message!r}")

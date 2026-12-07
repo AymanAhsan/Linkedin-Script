@@ -128,8 +128,8 @@ def test_state_db_default_matches_jobs_store_and_is_overridable(tmp_path, monkey
     assert config.state_db_path({"state_db_path": str(tmp_path / "a.db")}) == str(tmp_path / "b.db")
 
 
-def test_render_message_matches_allowed_fields():
-    import pytest
-    assert config.render_message("Hi {first_name} at {company}", first_name="A", company="B") == "Hi A at B"
-    with pytest.raises(ValueError):
-        config.render_message("Hi {first_name}", first_name="A")
+def test_render_message_fills_every_allowed_field():
+    out = config.render_message("Hi {first_name}, {article} {role} at {company}",
+                                first_name="A", company="B", role="engineer")
+    assert out == "Hi A, an engineer at B"
+    assert config.render_message("{article} {role}", first_name="", company="", role="PM") == "a PM"

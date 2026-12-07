@@ -103,7 +103,7 @@ in them.
 | `wait_days_before_message` | `2` | Days to wait after acceptance before the follow-up. Number, 0 or more. |
 | `find_users` | unset | People to pull per search run. When unset, only the current results page is read. Whole number, 1 or more, or `null`. |
 | `connection_search_keywords` | `"Engineer"` | Keywords for sweeping your existing 1st-degree connections. Non-empty string. |
-| `message_template` | none (required for messaging) | Follow-up text. Only `{first_name}` and `{company}` are allowed. Write a literal brace as `{{` or `}}`. |
+| `message_template` | none (required for messaging) | Follow-up text. Allowed placeholders: `{first_name}`, `{company}`, `{role}` and `{article}` ("a"/"an" to match the role). Company and role are read live from the person's first Experience entry; if no current role is found the person is skipped, not messaged. Write a literal brace as `{{` or `}}`. |
 | `connected` | `false` | `true` limits the search to your existing network (`connectionOf=me`). |
 | `state_db_path` | `null` | Location of `state.db`. `null` keeps it in the repo root. Relative paths resolve against the repo root. The `STATE_DB` environment variable overrides this. |
 | `pacing` | see below | Gaps in seconds as `[low, high]`. Values can only be made longer, never shorter, than the floors. |

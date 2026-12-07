@@ -74,18 +74,15 @@ DEFAULT_WAIT_DAYS = 2
 DEFAULT_SEARCH_KEYWORDS = "Engineer"
 
 # The only placeholders message_template may use; browser_actions fills exactly these.
-TEMPLATE_FIELDS = ("first_name", "company")
+TEMPLATE_FIELDS = ("first_name", "company", "role", "article")
 
 
-def render_message(template: str, **fields) -> str:
+def render_message(template: str, *, first_name: str, company: str, role: str) -> str:
     """Fill a message_template. The one place that pairs the allowed fields
-    (TEMPLATE_FIELDS, checked at config load) with what callers supply: add a new
-    placeholder here and at the call sites together."""
-    missing = [f for f in TEMPLATE_FIELDS if f not in fields]
-    extra = [f for f in fields if f not in TEMPLATE_FIELDS]
-    if missing or extra:
-        raise ValueError(f"render_message fields mismatch: missing={missing} extra={extra}")
-    return template.format(**fields)
+    (TEMPLATE_FIELDS, checked at config load) with the values supplied.
+    {article} is "an"/"a" to match the role."""
+    article = "an" if role[:1].lower() in "aeiou" else "a"
+    return template.format(first_name=first_name, company=company, role=role, article=article)
 
 # Gaps in seconds, as (low, high). These are also the floors: a config may make
 # a gap longer, never shorter.

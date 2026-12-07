@@ -287,6 +287,35 @@ def mark_connected(prospect_id, db_path=None):
     conn.close()
 
 
+def mark_not_connected_pending(prospect_id, db_path=None):
+    """Demote a row wrongly marked connected whose invite is still pending.
+
+    Back to 'connection_sent' so `check-replies` re-verifies it. Keeps any
+    existing connection_sent_at, else falls back to the old connected_at, else now.
+    """
+    now = datetime.now().isoformat()
+    conn = get_conn(path=db_path)
+    conn.execute(
+        "UPDATE prospects SET status = 'connection_sent', "
+        "connection_sent_at = COALESCE(connection_sent_at, connected_at, ?), "
+        "connected_at = NULL WHERE id = ?",
+        (now, prospect_id)
+    )
+    conn.commit()
+    conn.close()
+
+
+def mark_not_connected_requeue(prospect_id, db_path=None):
+    """Demote a row wrongly marked connected with no invite sent: back to the queue."""
+    conn = get_conn(path=db_path)
+    conn.execute(
+        "UPDATE prospects SET status = 'queued', connected_at = NULL WHERE id = ?",
+        (prospect_id,)
+    )
+    conn.commit()
+    conn.close()
+
+
 def select_pending_connections(conn):
     """Prospects whose invite was sent but not yet confirmed accepted.
 
